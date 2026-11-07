@@ -16,7 +16,7 @@ Pace: ~14 hrs/week (weekday evenings + weekend block).
 - [x] `.env` added to `.gitignore`, `.env.example` added
 - [x] Spike notebooks archived to `notebooks/spikes/` with README
 - [x] `CLAUDE.md` + `PLAN.md` written
-- [ ] First real commit
+- [x] First real commit
 
 ## Phase 1 — Testable foundation · Sun 8 – Fri 13 Nov (~12 hrs)
 - [ ] `SheetBackend` protocol (`backend.py`)
