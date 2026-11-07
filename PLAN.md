@@ -19,15 +19,27 @@ Pace: ~14 hrs/week (weekday evenings + weekend block).
 - [x] First real commit
 
 ## Phase 1 — Testable foundation · Sun 8 – Fri 13 Nov (~12 hrs)
-- [ ] `SheetBackend` protocol (`backend.py`)
-- [ ] `FakeBackend` (in-memory, no Excel needed)
-- [ ] `XlwingsBackend` (wraps current `excel.py` logic)
-- [ ] pytest set up, first tests against `FakeBackend`
-- [ ] GitHub Actions CI (lint + test on push)
+- [x] `SheetBackend` protocol (`backend.py`) — `SheetHandle`/`WorkbookHandle`/
+      `SheetBackend` protocols, no xlwings import
+- [x] `FakeBackend` (in-memory, no Excel needed) — `fake_backend.py`
+- [x] `XlwingsBackend` (wraps current `excel.py` logic) — `xlwings_backend.py`,
+      the only module allowed to `import xlwings`
+- [x] `excel.py`'s `inspect_sheet_data()` rewritten against `SheetHandle`
+      (no longer takes a raw `xw.Sheet`; no longer imports xlwings)
+- [x] pytest set up, first tests against `FakeBackend`
+      (`tests/test_backend_inspection.py`, 4 passing, 0.03s, no Excel open)
+- [x] ruff + mypy clean on everything new
+- [x] GitHub Actions CI (lint + mypy + test on push, runs on ubuntu —
+      intentional, see note in `ci.yml`)
 - [ ] `ChangeSet` / `CellChange` / `ChangeJournal` + undo
 - [ ] Aggregation rewritten to produce a `ChangeSet` instead of writing
       directly; legacy `operations.py` deleted once replaced
-- **Checkpoint:** green CI badge on a Windows-COM project.
+      (**currently broken** — `operations.py` still calls
+      `inspect_sheet_data()` with a raw `xw.Sheet`, which no longer
+      matches its new `SheetHandle` signature; fixed when aggregation
+      is rewritten, not before)
+- **Checkpoint:** green CI badge on a Windows-COM project. ⏳ not yet
+  pushed to GitHub — no remote configured.
 
 ## Phase 2 — Agentic fundamentals · Sat 14 – Fri 20 Nov (~14 hrs)
 - [ ] Raw tool-calling loop by hand, no framework (~40 lines)

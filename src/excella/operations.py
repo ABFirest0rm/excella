@@ -8,7 +8,6 @@ import xlwings as xw
 from excella.excel import inspect_sheet_data
 from excella.schemas import AggregationResult
 
-
 EXCEL_ERRORS = {
     "#NULL!", "#DIV/0!", "#VALUE!", "#REF!",
     "#NAME?", "#NUM!", "#N/A", "#SPILL!",
