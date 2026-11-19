@@ -1,0 +1,63 @@
+
+import os
+
+from dotenv import load_dotenv
+from langchain_core.messages import SystemMessage
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langgraph.graph import StateGraph, START
+from langgraph.prebuilt import ToolNode, tools_condition
+
+from excella.state import AgentState
+from excella.prompts import build_system_prompt
+from excella.excel.environment import get_excel_environment
+from excella.tools.columns import search_columns
+
+
+load_dotenv()
+
+# 1. Register tools
+tools = [search_columns]
+
+# 2. Initialize Gemini
+llm = ChatGoogleGenerativeAI(
+    model=os.getenv("EXCELLA_MODEL", "gemini-3.5-flash-lite")
+)
+
+# 3. Give Gemini access to tool definitions
+llm_with_tools = llm.bind_tools(tools)
+
+
+def agent_node(state: AgentState) -> dict:
+    """Reason about the request and decide whether tools are needed."""
+
+    environment = get_excel_environment()
+    system_prompt = build_system_prompt(environment)
+
+    messages = [
+        SystemMessage(content=system_prompt),
+        *state["messages"],
+    ]
+
+    response = llm_with_tools.invoke(messages)
+
+    return {"messages": [response]}
+
+
+# 4. Build the graph
+builder = StateGraph(AgentState)
+
+builder.add_node("agent", agent_node)
+builder.add_node("tools", ToolNode(tools))
+
+builder.add_edge(START, "agent")
+
+# 5. Route based on whether the LLM requested a tool
+builder.add_conditional_edges(
+    "agent",
+    tools_condition,
+)
+
+# 6. Return to the agent after tool execution
+builder.add_edge("tools", "agent")
+
+graph = builder.compile()

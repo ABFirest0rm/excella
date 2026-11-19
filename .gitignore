@@ -23,3 +23,25 @@ wheels/
 .ruff_cache/
 htmlcov/
 .coverage
+
+# Excel temporary/lock files
+~$*
+*.xlk
+
+# Local logs
+*.log
+logs/
+
+# Editor-specific settings
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Old experiments (Excella rebuild)
+notebooks/spikes/
+smoke_test.py
+CLAUDE.md
+PLAN.md
