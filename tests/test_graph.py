@@ -12,13 +12,8 @@ print("\n=== EXCEL ENVIRONMENT ===")
 print(build_system_prompt(environment))
 
 # Test request
-# user_input = (
-#     "Find the column containing sales or revenue "
-#     "in the Sales_2026 sheet of Excella_Test_Workbook.xlsx. "
-#     "Tell me its column index and header."
-# )
-
-user_input = "Which workbook is currently active?"
+# user_input = "Find the Sales column in Sales_2026 and calculate its total."
+user_input = "Find the Unit Price column in Calculated_Data_Test and find its sum"
 
 print("\n=== USER REQUEST ===")
 print(user_input)

@@ -11,12 +11,16 @@ from excella.state import AgentState
 from excella.prompts import build_system_prompt
 from excella.excel.environment import get_excel_environment
 from excella.tools.columns import search_columns
+from excella.tools.aggregations import plan_column_aggregation
 
 
 load_dotenv()
 
 # 1. Register tools
-tools = [search_columns]
+tools = [
+    search_columns,
+    plan_column_aggregation,
+]
 
 # 2. Initialize Gemini
 llm = ChatGoogleGenerativeAI(
@@ -41,6 +45,9 @@ def agent_node(state: AgentState) -> dict:
     response = llm_with_tools.invoke(messages)
 
     return {"messages": [response]}
+
+
+tool_node = ToolNode(tools)
 
 
 # 4. Build the graph
