@@ -45,3 +45,10 @@ notebooks/spikes/
 smoke_test.py
 CLAUDE.md
 PLAN.md
+
+# Local experiments
+notebooks/
+.ipynb_checkpoints/
+
+# Temporary archives
+excella_source.zip
