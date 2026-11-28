@@ -17,12 +17,28 @@ def column_letter(index: int) -> str:
     return result
 
 
+def validate_column_header(
+    actual_header: str | None,
+    expected_header: str,
+) -> bool:
+    """Check whether the actual column header matches the expected header."""
+
+    if actual_header is None:
+        return False
+
+    return (
+        str(actual_header).strip().casefold()
+        == expected_header.strip().casefold()
+    )
+
+
 @tool
 def plan_column_aggregation(
     workbook_id: str,
     sheet_name: str,
     column_index: int,
     operation: str,
+    expected_header: str,
 ) -> dict:
     """Prepare a column aggregation without modifying Excel.
 
@@ -37,6 +53,8 @@ def plan_column_aggregation(
         sheet_name: Worksheet containing the column.
         column_index: One-based Excel column index.
         operation: SUM, AVERAGE, MIN, MAX, or COUNT.
+        expected_header: Expected column header obtained from
+                         column discovery or working context.
     """
 
     operation = operation.upper().strip()
@@ -57,8 +75,18 @@ def plan_column_aggregation(
         col = column_letter(column_index)
         header = sheet.cells(1, column_index).value
 
-        if header is None:
-            return {"error": "Column has no header in row 1."}
+        if not validate_column_header(header, expected_header):
+            return {
+                    "status": "header_mismatch",
+                    "workbook_id": workbook_id,
+                    "sheet_name": sheet_name,
+                    "column_index": column_index,
+                    "expected_header": expected_header,
+                    "actual_header": (
+                        str(header) if header is not None else None
+                    ),
+                    "message": "Resolve the requested column again before proceeding.",
+                }
 
         # Equivalent to Ctrl + Up from the bottom of Excel.
         last_row = sheet.range(

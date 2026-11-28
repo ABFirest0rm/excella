@@ -21,6 +21,7 @@ result = plan_column_aggregation.invoke({
     "sheet_name": "Sales_2026",
     "column_index": 5,
     "operation": "SUM",
+    "expected_header": "Sales",
 })
 
 from pprint import pprint

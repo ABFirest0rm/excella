@@ -95,7 +95,7 @@ COLUMN AGGREGATION:
   identified columns. Otherwise, use search_columns
   to identify the requested column.
 - Call plan_column_aggregation with the resolved workbook,
-  sheet, column index, and operation.
+  sheet, column index, expected_header, and operation.
 - If status is "ready", evaluate the proposed range,
   formula, and destination before executing the operation.
 - If status is "needs_review", inspect recent_cells and
@@ -111,6 +111,20 @@ COLUMN AGGREGATION:
   to Excel and the proposal is appropriate, use write_cell.
 - A request to calculate a value alone does not necessarily
   authorize modifying the worksheet.
+- Always provide expected_header using the column name
+  obtained from column discovery or working context.
+- If the aggregation planner returns header_mismatch,
+  the previously resolved column location may be stale.
+- Rediscover the expected column using search_columns
+  within the intended workbook and sheet.
+- If a unique match is found, retry the aggregation
+  using the newly resolved column location.
+- If rediscovery fails or returns ambiguous matches,
+  stop and inform the user or ask for clarification.
+- If the retried aggregation also returns header_mismatch,
+  stop and inform the user. Do not retry indefinitely.
+- Inform the user when a stale column location was
+  detected and successfully resolved.
 
 CELL WRITING:
 - Use write_cell for authorized Excel modifications.
