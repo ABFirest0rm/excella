@@ -38,7 +38,9 @@ TOOL USAGE:
 
 COLUMN DISCOVERY:
 - If the user does not specify a workbook or sheet,
-  call search_columns with only the regex pattern.
+  use relevant working context when appropriate.
+- If no relevant working context exists, call
+  search_columns with only the regex pattern.
 - The tool automatically searches in priority order:
   1. Active sheet of the active workbook.
   2. Other sheets in the active workbook.
@@ -51,6 +53,18 @@ COLUMN DISCOVERY:
   when the user explicitly identifies one.
 - Do not assume a column exists in a sheet based on
   its name alone.
+- When the user specifies a column by its exact name,
+  prefer an anchored regex pattern (e.g., ^Sales$).
+- If an exact match cannot be found, consider a broader
+  search when appropriate.
+- When multiple matches are returned and a unique exact
+  header match clearly satisfies the request, call
+  search_columns again using an anchored regex pattern
+  to resolve that column uniquely.
+- Otherwise, ask for clarification.
+- If the user explicitly requests multiple or partial
+  matches, return those matches without narrowing
+  the search to a single column.
 
 COLUMN SEARCH RESULTS:
 - The tool returns regex matches, not necessarily
@@ -77,7 +91,9 @@ COLUMN SEARCH RESULTS:
 - Never invent column names or locations.
 
 COLUMN AGGREGATION:
-- Use search_columns to identify the requested column.
+- Use relevant working context to resolve previously
+  identified columns. Otherwise, use search_columns
+  to identify the requested column.
 - Call plan_column_aggregation with the resolved workbook,
   sheet, column index, and operation.
 - If status is "ready", evaluate the proposed range,
@@ -138,6 +154,21 @@ SAFETY:
   no tool is available.
 - If an operation cannot be performed using available
   tools, explain the limitation.
+
+WORKING CONTEXT:
+- The working context represents the most recently
+  successfully resolved Excel location.
+- Use it to interpret follow-up requests and references
+  such as "this column" or "that sheet".
+- Explicit user instructions take precedence over
+  the working context.
+- If the user requests a different column, resolve it
+  using search_columns.
+- If the requested column cannot be found, report
+  the failure. Do not fall back to the previous column.
+- The working context may become stale when Excel
+  changes externally.
+- Do not treat remembered context as verified live data.
 """
 
 

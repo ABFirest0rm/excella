@@ -1,7 +1,12 @@
 import re
+import json
+from typing import Annotated
+
 
 import xlwings as xw
-from langchain_core.tools import tool
+from langchain_core.tools import tool, InjectedToolCallId
+from langgraph.types import Command
+from langchain_core.messages import ToolMessage
 
 from excella.excel.environment import get_excel_environment
 
@@ -9,9 +14,10 @@ from excella.excel.environment import get_excel_environment
 @tool
 def search_columns(
     pattern: str,
+    tool_call_id: Annotated[str, InjectedToolCallId],
     workbook_id: str | None = None,
     sheet_name: str | None = None,
-) -> dict:
+) -> dict | Command:
     """Search column headers across open Excel workbooks.
 
     If no workbook or sheet is specified, search in priority order:
@@ -218,7 +224,7 @@ def search_columns(
     else:
         status = "multiple_matches"
 
-    return {
+    result = {
         "status": status,
         "pattern": pattern,
         "active_workbook_id": active_id,
@@ -227,3 +233,26 @@ def search_columns(
         "searched": searched,
         "errors": errors,
     }
+
+    if status == "single_match":
+
+        match = all_matches[0]
+
+        return Command(
+            update={
+                "working_context": {
+                    "workbook_id": match["workbook_id"],
+                    "sheet_name": match["sheet"],
+                    "column_index": match["column_index"],
+                    "column_name": match["header"],
+                },
+                "messages": [
+                    ToolMessage(
+                        content=json.dumps(result),
+                        tool_call_id=tool_call_id,
+                    )
+                ],
+            }
+        )
+
+    return result
