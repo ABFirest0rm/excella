@@ -16,6 +16,7 @@ from excella.excel.environment import get_excel_environment
 from excella.tools.columns import search_columns
 from excella.tools.aggregations import plan_column_aggregation
 from excella.tools.cells import write_cell
+from excella.tools.calculations import execute_calculation
 
 
 load_dotenv()
@@ -25,6 +26,7 @@ tools = [
     search_columns,
     plan_column_aggregation,
     write_cell,
+    execute_calculation,
 ]
 
 # 2. Initialize Gemini

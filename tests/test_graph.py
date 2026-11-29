@@ -67,8 +67,8 @@ while True:
             print("\n=== WORKING CONTEXT ===")
             print(snapshot.values.get("working_context"))
 
-            print("\n=== MESSAGE COUNT ===")
-            print(len(snapshot.values["messages"]))
+            # print("\n=== MESSAGE COUNT ===")
+            # print(len(snapshot.values["messages"]))
 
             break
 
