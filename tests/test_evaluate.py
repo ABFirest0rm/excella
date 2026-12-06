@@ -1,7 +1,7 @@
 import xlwings as xw
 from pprint import pprint
 
-from excella.excel.evaluation import evaluate_scalar
+from excella.excel.evaluation import evaluate_formula
 
 
 def main():
@@ -35,7 +35,7 @@ def main():
     ]
 
     for formula in formulas:
-        result = evaluate_scalar(sheet, formula)
+        result = evaluate_formula(sheet, formula, allow_arrays=False)
 
         pprint(result)
         print("-" * 40)

@@ -3,7 +3,7 @@ import re
 import xlwings as xw
 from langchain_core.tools import tool
 
-from excella.excel.evaluation import evaluate_scalar
+from excella.excel.evaluation import evaluate_formula
 from excella.tools.aggregations import (
     OPERATIONS,
     validate_column_header,
@@ -77,10 +77,11 @@ def execute_calculation(
                 "message": "Resolve the column again.",
             }
 
-        result = evaluate_scalar(sheet, formula)
+        result = evaluate_formula(sheet, formula, allow_arrays=False,)
 
         return {
             **result,
+            "formula": formula,
             "workbook_id": workbook_id,
             "sheet": sheet_name,
             "range": f"{start_col}{start_row}:{end_col}{end_row}",
