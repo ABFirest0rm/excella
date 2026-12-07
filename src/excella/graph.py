@@ -7,8 +7,6 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.graph import StateGraph, START
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.checkpoint.memory import InMemorySaver
-from langchain_core.messages import HumanMessage
-
 
 from excella.state import AgentState
 from excella.prompts import build_system_prompt
@@ -17,6 +15,7 @@ from excella.tools.columns import search_columns
 from excella.tools.aggregations import plan_column_aggregation
 from excella.tools.cells import write_cell
 from excella.tools.calculations import execute_calculation
+from excella.tools.lookups import plan_lookup, execute_lookup
 
 
 load_dotenv()
@@ -27,6 +26,8 @@ tools = [
     plan_column_aggregation,
     write_cell,
     execute_calculation,
+    plan_lookup,
+    execute_lookup,
 ]
 
 # 2. Initialize Gemini
@@ -44,19 +45,6 @@ def agent_node(state: AgentState) -> dict:
     environment = get_excel_environment()
     system_prompt = build_system_prompt(environment)
 
-    working_context = state.get("working_context")
-
-    system_prompt += f"\nCurrent working context:\n{working_context}"
-
-    # history = state["messages"]
-
-    # last_human_index = next(
-    #     i for i in range(len(history) - 1, -1, -1)
-    #     if isinstance(history[i], HumanMessage)
-    #     )
-
-    # current_turn = history[last_human_index:]
-
     messages = [
         SystemMessage(content=system_prompt),
         *state["messages"],
@@ -65,10 +53,6 @@ def agent_node(state: AgentState) -> dict:
     response = llm_with_tools.invoke(messages)
 
     return {"messages": [response]}
-
-
-tool_node = ToolNode(tools)
-
 
 # 4. Build the graph
 builder = StateGraph(AgentState)

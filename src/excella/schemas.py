@@ -1,4 +1,7 @@
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 
 class SheetInfo(BaseModel):
@@ -22,3 +25,85 @@ class ExcelEnvironment(BaseModel):
 
     workbooks: list[WorkbookInfo] = Field(default_factory=list)
     active_workbook_id: str | None = None
+
+
+class LookupCellReference(BaseModel):
+    """Reference to a cell containing the lookup key."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    workbook_id: str
+    sheet_name: str
+    row_index: int = Field(ge=1, le=1048576)
+    column_index: int = Field(ge=1, le=16384)
+
+
+class LookupPlan(BaseModel):
+    """Validated source plan returned by plan_lookup."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    workbook_id: str
+    workbook_name: str
+    sheet_name: str
+
+    lookup_column_index: int
+    expected_lookup_header: str
+
+    return_column_indices: list[int]
+    expected_return_headers: list[str]
+
+    start_row: int
+    end_row: int
+    return_last_rows: list[int]
+
+    status: Literal["ready"]
+
+
+class ExecuteLookupArgs(BaseModel):
+    """Input arguments for execute_lookup."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    plan: LookupPlan
+
+    execution_workbook_id: str
+    execution_sheet_name: str
+
+    lookup_value: str | int | float | bool | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Literal lookup key. Preserve its type: text, number, or Boolean.",
+    )
+    lookup_cell: LookupCellReference | None = None
+
+    if_not_found: str | int | float | bool | SkipJsonSchema[None] = Field(
+        default=None,
+        description=(
+            "Literal value returned when no match exists, exactly as requested "
+            "by the user (text, number, or Boolean). Omit when not requested."
+        ),
+    )
+
+    match_mode: int = Field(
+    default=0,
+    description="0 exact, -1 next smaller, 1 next larger, 2 wildcard."
+    )
+
+    search_mode: int = Field(
+        default=1,
+        description="1 first-to-last, -1 last-to-first."
+    )
+
+    @field_validator("match_mode")
+    @classmethod
+    def validate_match_mode(cls, value: int) -> int:
+        if value not in (-1, 0, 1, 2):
+            raise ValueError("match_mode must be -1, 0, 1, or 2")
+        return value
+
+    @field_validator("search_mode")
+    @classmethod
+    def validate_search_mode(cls, value: int) -> int:
+        if value not in (-1, 1):
+            raise ValueError("search_mode must be -1 or 1")
+        return value

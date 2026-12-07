@@ -2,9 +2,17 @@ import xlwings as xw
 from langchain_core.tools import tool
 
 from excella.tools.aggregations import validate_column_header
-from excella.excel.references import format_range_reference
+from excella.excel.references import (
+    format_cell_reference,
+    format_range_reference,
+)
 from excella.excel.formulas import build_xlookup_formula
 from excella.excel.evaluation import evaluate_formula
+from excella.schemas import (
+    ExecuteLookupArgs,
+    LookupPlan,
+    LookupCellReference,
+)
 
 
 @tool
@@ -174,55 +182,68 @@ def plan_lookup(
         }
 
 
-@tool
+@tool(args_schema=ExecuteLookupArgs)
 def execute_lookup(
-    plan: dict,
-    lookup_value: str | int | float | bool,
+    plan: LookupPlan,
     execution_workbook_id: str,
     execution_sheet_name: str,
+    lookup_value: str | int | float | bool | None = None,
+    lookup_cell: LookupCellReference | None = None,
     if_not_found: str | int | float | bool | None = None,
+    match_mode: int = 0,
+    search_mode: int = 1,
 ) -> dict:
     """Execute a validated XLOOKUP without modifying Excel.
 
-    Supports literal lookup values, exact matching, and
-    first-to-last searching.
+    Provide exactly one of lookup_value or lookup_cell.
 
     Args:
         plan: Ready source plan returned by plan_lookup.
-        lookup_value: Literal value to search for.
+              Pass the complete plan without modifying its fields.
         execution_workbook_id: Workbook where evaluation occurs.
         execution_sheet_name: Worksheet where evaluation occurs.
-        if_not_found: Optional fallback for unmatched values.
+        lookup_value: Literal value to search for.
+        lookup_cell: Reference to the cell containing the lookup key.
+                     Coordinates are one-based.
+        if_not_found: Exact literal replacement value requested
+                      by the user when no match exists.
+                      Preserve its value and type.
+                      Use None when no fallback is requested.
+        match_mode: 0 exact, -1 next smaller, 1 next larger,
+                    2 wildcard. Default is exact.
+        search_mode: 1 first-to-last, -1 last-to-first.
+                     Binary search is not supported.
     """
 
-    if plan.get("status") != "ready":
+    # Exactly one lookup key must be provided.
+    if (lookup_value is None) == (lookup_cell is None):
         return {
             "status": "error",
-            "reason": "plan_not_ready",
+            "reason": "provide_exactly_one_lookup_key",
         }
 
     try:
         # Revalidate the source against live Excel.
         current_plan = plan_lookup.invoke({
-            "workbook_id": plan["workbook_id"],
-            "sheet_name": plan["sheet_name"],
-            "lookup_column_index": plan["lookup_column_index"],
-            "expected_lookup_header": plan["expected_lookup_header"],
-            "return_column_indices": plan["return_column_indices"],
-            "expected_return_headers": plan["expected_return_headers"],
+            "workbook_id": plan.workbook_id,
+            "sheet_name": plan.sheet_name,
+            "lookup_column_index": plan.lookup_column_index,
+            "expected_lookup_header": plan.expected_lookup_header,
+            "return_column_indices": plan.return_column_indices,
+            "expected_return_headers": plan.expected_return_headers,
         })
 
         if current_plan["status"] != "ready":
             return current_plan
 
+        # Convert the fresh, ready plan into a validated model.
+        validated_plan = LookupPlan.model_validate(current_plan)
+
         # Reject plans whose boundaries have changed.
-        if any(
-            plan[field] != current_plan[field]
-            for field in (
-                "start_row",
-                "end_row",
-                "return_last_rows",
-            )
+        if (
+            plan.start_row != validated_plan.start_row
+            or plan.end_row != validated_plan.end_row
+            or plan.return_last_rows != validated_plan.return_last_rows
         ):
             return {
                 "status": "error",
@@ -231,7 +252,7 @@ def execute_lookup(
             }
 
         # Resolve source and execution workbook identities.
-        source_pid, _ = current_plan["workbook_id"].split(":", 1)
+        source_pid, _ = validated_plan.workbook_id.split(":", 1)
 
         execution_pid, execution_book_name = (
             execution_workbook_id.split(":", 1)
@@ -249,9 +270,9 @@ def execute_lookup(
             execution_sheet_name
         ]
 
-        # Determine reference qualification.
-        source_book_name = current_plan["workbook_name"]
-        source_sheet_name = current_plan["sheet_name"]
+        # Determine source reference qualification.
+        source_book_name = validated_plan.workbook_name
+        source_sheet_name = validated_plan.sheet_name
 
         qualifiers = {}
 
@@ -275,11 +296,11 @@ def execute_lookup(
             **qualifiers,
         }
 
-        start_row = current_plan["start_row"]
-        end_row = current_plan["end_row"]
+        start_row = validated_plan.start_row
+        end_row = validated_plan.end_row
 
-        lookup_column = current_plan["lookup_column_index"]
-        return_columns = current_plan["return_column_indices"]
+        lookup_column = validated_plan.lookup_column_index
+        return_columns = validated_plan.return_column_indices
 
         lookup_array = format_range_reference(
             start_row,
@@ -297,13 +318,62 @@ def execute_lookup(
             **reference_options,
         )
 
+        # Resolve the lookup key.
+        lookup_argument = lookup_value
+        lookup_is_reference = False
+
+        if lookup_cell is not None:
+
+            cell_pid, cell_book_name = (
+                lookup_cell.workbook_id.split(":", 1)
+            )
+
+            if int(cell_pid) != int(execution_pid):
+                return {
+                    "status": "error",
+                    "reason": "cross_instance_lookup_not_supported",
+                }
+
+            cell_book = app.books[cell_book_name]
+            cell_sheet = cell_book.sheets[
+                lookup_cell.sheet_name
+            ]
+
+            # Determine lookup cell reference qualification.
+            cell_qualifiers = {}
+
+            if cell_book.name != execution_book.name:
+                cell_qualifiers = {
+                    "workbook_name": cell_book.name,
+                    "sheet_name": cell_sheet.name,
+                }
+
+            elif cell_sheet.name != execution_sheet.name:
+                cell_qualifiers = {
+                    "sheet_name": cell_sheet.name,
+                }
+
+            # Keep the lookup cell reference relative.
+            lookup_argument = format_cell_reference(
+                lookup_cell.row_index,
+                lookup_cell.column_index,
+                **cell_qualifiers,
+            )
+
+            lookup_is_reference = True
+
+        # Construct the XLOOKUP formula.
         formula = build_xlookup_formula(
-            lookup_value,
+            lookup_argument,
             lookup_array,
             return_array,
+            lookup_value_is_reference=lookup_is_reference,
             if_not_found=if_not_found,
+            match_mode=match_mode,
+            search_mode=search_mode,
         )
 
+        # Execute through the generic evaluator.
         result = evaluate_formula(
             execution_sheet,
             formula,
@@ -315,7 +385,7 @@ def execute_lookup(
             "formula": formula,
             "lookup_array": lookup_array,
             "return_array": return_array,
-            "source_workbook_id": current_plan["workbook_id"],
+            "source_workbook_id": validated_plan.workbook_id,
             "source_sheet_name": source_sheet_name,
             "execution_workbook_id": execution_workbook_id,
             "execution_sheet_name": execution_sheet.name,
@@ -327,3 +397,8 @@ def execute_lookup(
             "reason": "lookup_execution_failed",
             "message": str(exc),
         }
+
+
+execute_lookup.handle_validation_error = (
+    lambda exc: f"Invalid lookup arguments: {exc}"
+)

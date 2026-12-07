@@ -61,15 +61,7 @@ while True:
                         print(message.content)
 
         if pending_interrupt is None:
-
             snapshot = graph.get_state(config)
-
-            print("\n=== WORKING CONTEXT ===")
-            print(snapshot.values.get("working_context"))
-
-            # print("\n=== MESSAGE COUNT ===")
-            # print(len(snapshot.values["messages"]))
-
             break
 
         print("\n=== APPROVAL REQUEST ===")

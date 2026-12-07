@@ -3,6 +3,10 @@ from pprint import pprint
 from excella.excel.environment import get_excel_environment
 from excella.tools.lookups import plan_lookup, execute_lookup
 
+def assert_validation_error(result):
+    assert isinstance(result, str), result
+    assert result.startswith("Invalid lookup arguments:"), result
+
 
 environment = get_excel_environment()
 
@@ -166,8 +170,7 @@ result = execute_lookup.invoke({
     },
 })
 
-assert result["status"] == "error", result
-assert result["reason"] == "plan_not_ready", result
+assert_validation_error(result)
 
 print("PASS: Plan not ready")
 
@@ -375,8 +378,7 @@ result = execute_lookup.invoke({
     "plan": {"status": "ready"},
 })
 
-assert result["status"] == "error", result
-assert result["reason"] == "lookup_execution_failed", result
+assert_validation_error(result)
 
 print("PASS: Malformed plan rejected")
 
@@ -592,3 +594,211 @@ print("PASS: Source workbook closed")
 
 
 print("\nAll extended lookup execution tests passed.")
+
+print("\n========== LOOKUP OPTION TESTS ==========")
+
+app = xw.apps[source_pid]
+book = app.books.add()
+
+try:
+    source = book.sheets[0]
+    source.name = "Lookup Data"
+    inputs = book.sheets.add("Inputs")
+    workbook_id = f"{app.pid}:{book.name}"
+
+    source.range("A1:B6").value = [
+        ["Key", "Value"],
+        [10, "Ten"],
+        [20, "Twenty"],
+        [30, "Thirty"],
+        [30, "Thirty revised"],
+        [40, "Forty"],
+    ]
+    inputs.range("A1:A2").value = [["Key"], [30]]
+
+    option_plan = plan_lookup.invoke({
+        "workbook_id": workbook_id,
+        "sheet_name": source.name,
+        "lookup_column_index": 1,
+        "expected_lookup_header": "Key",
+        "return_column_indices": [2],
+        "expected_return_headers": ["Value"],
+    })
+    assert option_plan["status"] == "ready", option_plan
+
+    option_args = {
+        "plan": option_plan,
+        "execution_workbook_id": workbook_id,
+        "execution_sheet_name": source.name,
+    }
+
+    # 1. Same-sheet cell reference
+    lookup_cell = {
+        "workbook_id": workbook_id,
+        "sheet_name": source.name,
+        "row_index": 4,
+        "column_index": 1,
+    }
+    result = execute_lookup.invoke({
+        **option_args,
+        "lookup_cell": lookup_cell,
+    })
+    assert result["status"] == "success", result
+    assert result["value"] == "Thirty", result
+    assert result["formula"].startswith("=XLOOKUP(A4,"), result
+    print("PASS: Same-sheet cell reference")
+
+    # 2. Cross-sheet cell reference
+    cross_sheet_cell = {
+        "workbook_id": workbook_id,
+        "sheet_name": inputs.name,
+        "row_index": 2,
+        "column_index": 1,
+    }
+    result = execute_lookup.invoke({
+        **option_args,
+        "lookup_cell": cross_sheet_cell,
+    })
+    assert result["status"] == "success", result
+    assert result["value"] == "Thirty", result
+    assert result["formula"].startswith("=XLOOKUP('Inputs'!A2,"), result
+    print("PASS: Cross-sheet cell reference")
+
+    # 3. Live lookup cell change
+    inputs.range("A2").value = 40
+    result = execute_lookup.invoke({
+        **option_args,
+        "lookup_cell": cross_sheet_cell,
+    })
+    assert result["status"] == "success", result
+    assert result["value"] == "Forty", result
+    print("PASS: Live lookup cell change")
+
+    # 4. Cross-workbook cell reference
+    key_book = app.books.add()
+    try:
+        key_sheet = key_book.sheets[0]
+        key_sheet.range("A2").value = 20
+        result = execute_lookup.invoke({
+            **option_args,
+            "lookup_cell": {
+                "workbook_id": f"{app.pid}:{key_book.name}",
+                "sheet_name": key_sheet.name,
+                "row_index": 2,
+                "column_index": 1,
+            },
+        })
+        assert result["status"] == "success", result
+        assert result["value"] == "Twenty", result
+        print("PASS: Cross-workbook cell reference")
+    finally:
+        key_book.close()
+
+    # 5. Approximate and reverse matching
+    match_cases = [
+        ("Exact match", 20, 0, 1, "Twenty"),
+        ("Next smaller", 25, -1, 1, "Twenty"),
+        ("Next larger", 25, 1, 1, "Thirty"),
+        ("First duplicate", 30, 0, 1, "Thirty"),
+        ("Last duplicate", 30, 0, -1, "Thirty revised"),
+    ]
+    for name, value, match, search, expected in match_cases:
+        result = execute_lookup.invoke({
+            **option_args,
+            "lookup_value": value,
+            "match_mode": match,
+            "search_mode": search,
+        })
+        assert result["status"] == "success", result
+        assert result["value"] == expected, result
+        print(f"PASS: {name}")
+
+    # 6. Invalid arguments
+    invalid_cases = [
+        ("Neither lookup key supplied", {}, "provide_exactly_one_lookup_key"),
+        (
+            "Both lookup keys supplied",
+            {"lookup_value": 30, "lookup_cell": lookup_cell},
+            "provide_exactly_one_lookup_key",
+        ),
+        (
+            "Invalid cell coordinates",
+            {"lookup_cell": {**lookup_cell, "row_index": 0}},
+            "invalid_lookup_cell_coordinates",
+        ),
+        (
+            "Incomplete cell reference",
+            {"lookup_cell": {"row_index": 2}},
+            "invalid_lookup_cell",
+        ),
+        (
+            "Invalid match mode",
+            {"lookup_value": 30, "match_mode": 99},
+            "invalid_match_mode",
+        ),
+        (
+            "Ascending binary search blocked",
+            {"lookup_value": 30, "search_mode": 2},
+            "unsupported_search_mode",
+        ),
+        (
+            "Descending binary search blocked",
+            {"lookup_value": 30, "search_mode": -2},
+            "unsupported_search_mode",
+        ),
+        (
+            "Cross-instance lookup cell",
+            {"lookup_cell": {**lookup_cell, "workbook_id": f"{app.pid + 1}:{book.name}"}},
+            "cross_instance_lookup_not_supported",
+        ),
+    ]
+    schema_rejected_reasons = {
+    "invalid_lookup_cell_coordinates",
+    "invalid_lookup_cell",
+    "invalid_match_mode",
+    "unsupported_search_mode",
+}
+
+    for name, overrides, expected_reason in invalid_cases:
+        result = execute_lookup.invoke({
+            **option_args,
+            **overrides,
+        })
+
+        if expected_reason in schema_rejected_reasons:
+            assert_validation_error(result)
+        else:
+            assert result["status"] == "error", result
+            assert result["reason"] == expected_reason, result
+
+        print(f"PASS: {name}")
+
+    # 7. Wildcard matching
+    source.range("A2:A6").value = [
+        ["Apple"], ["Banana"], ["Apricot"], ["Orange"], ["Grape"],
+    ]
+    result = execute_lookup.invoke({
+        **option_args,
+        "lookup_value": "Ap*",
+        "match_mode": 2,
+    })
+    assert result["status"] == "success", result
+    assert result["value"] == "Ten", result
+    print("PASS: Wildcard matching")
+
+    # 8. Distinguish literal text from cell references
+    source.range("A2").value = "A4"
+    result = execute_lookup.invoke({
+        **option_args,
+        "lookup_value": "A4",
+    })
+    assert result["status"] == "success", result
+    assert result["value"] == "Ten", result
+    assert result["formula"].startswith('=XLOOKUP("A4",'), result
+    print("PASS: Cell-like text remains literal")
+
+finally:
+    book.close()
+
+print("\nAll lookup option tests passed.")
+print("\nAll 49 lookup execution test cases passed.")
