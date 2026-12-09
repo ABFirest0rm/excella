@@ -1,131 +1,84 @@
-from pprint import pprint
+"""Live Excel tests: XLOOKUP formulas built by our helpers, evaluated by Excel.
 
-import xlwings as xw
+Converted from a print-only script; its listed expected values are asserted.
+"""
+
+import pytest
 
 from excella.excel.evaluation import evaluate_formula
 from excella.excel.formulas import build_xlookup_formula
-from excella.excel.references import (
-    format_cell_reference,
-    format_range_reference,
-)
+from excella.excel.references import format_cell_reference, format_range_reference
 
 
-def main():
-    app = xw.apps.active
+pytestmark = pytest.mark.excel
 
-    sales_book = app.books["Excella_Lookup_Sales.xlsx"]
-    sales = sales_book.sheets["Sales"]
-    catalogue = sales_book.sheets["Product Catalogue"]
 
-    cases = [
+CATALOGUE_LOOKUP = format_range_reference(2, 1, 8, 1, sheet_name="Product Catalogue")
+CATALOGUE_PRICE = format_range_reference(2, 3, 8, 3, sheet_name="Product Catalogue")
+
+
+@pytest.mark.parametrize(
+    "name, formula, expected",
+    [
+        ("numeric return", build_xlookup_formula("P101", "A2:A8", "C2:C8"), 28000.0),
+        ("text return", build_xlookup_formula("P102", "A2:A8", "B2:B8"), "Mouse"),
         (
-            "Numeric return",
-            catalogue,
-            build_xlookup_formula(
-                "P101", "A2:A8", "C2:C8"
-            ),
-            28000,
-        ),
-        (
-            "Text return",
-            catalogue,
-            build_xlookup_formula(
-                "P102", "A2:A8", "B2:B8"
-            ),
-            "Mouse",
-        ),
-        (
-            "Missing key",
-            catalogue,
-            build_xlookup_formula(
-                "P999", "A2:A8", "B2:B8"
-            ),
-            "#N/A",
-        ),
-        (
-            "Custom fallback",
-            catalogue,
-            build_xlookup_formula(
-                "P999", "A2:A8", "B2:B8",
-                if_not_found="Not Found",
-            ),
+            "custom fallback",
+            build_xlookup_formula("P999", "A2:A8", "B2:B8", if_not_found="Not Found"),
             "Not Found",
         ),
         (
-            "Reverse search",
-            catalogue,
-            build_xlookup_formula(
-                "P102", "A2:A8", "B2:B8",
-                search_mode=-1,
-            ),
+            "reverse search",
+            build_xlookup_formula("P102", "A2:A8", "B2:B8", search_mode=-1),
             "Mouse revised",
         ),
-    ]
+    ],
+)
+def test_same_sheet_lookups(lookup_workbooks, name, formula, expected):
+    sheet = lookup_workbooks["sales"].sheets["Product Catalogue"]
+    result = evaluate_formula(sheet, formula)
 
-    # Cross-sheet references
-    lookup_array = format_range_reference(
-        2, 1, 8, 1,
-        sheet_name="Product Catalogue",
+    assert result["status"] == "success", (name, result)
+    assert result["value"] == expected, (name, result)
+
+
+def test_missing_key_returns_na(lookup_workbooks):
+    sheet = lookup_workbooks["sales"].sheets["Product Catalogue"]
+    result = evaluate_formula(sheet, build_xlookup_formula("P999", "A2:A8", "B2:B8"))
+
+    assert result["status"] == "error"
+    assert result["excel_error"] == "#N/A"
+
+
+def test_cross_sheet_lookup(lookup_workbooks):
+    sheet = lookup_workbooks["sales"].sheets["Sales"]
+    formula = build_xlookup_formula("P101", CATALOGUE_LOOKUP, CATALOGUE_PRICE)
+
+    assert evaluate_formula(sheet, formula)["value"] == 28000.0
+
+
+def test_cell_reference_lookup(lookup_workbooks):
+    sheet = lookup_workbooks["sales"].sheets["Sales"]  # B2 holds "P101"
+    formula = build_xlookup_formula(
+        format_cell_reference(2, 2),
+        CATALOGUE_LOOKUP,
+        CATALOGUE_PRICE,
+        lookup_value_is_reference=True,
     )
 
-    return_array = format_range_reference(
-        2, 3, 8, 3,
-        sheet_name="Product Catalogue",
-    )
+    assert evaluate_formula(sheet, formula)["value"] == 28000.0
 
-    cases.append((
-        "Cross-sheet lookup",
-        sales,
-        build_xlookup_formula(
-            "P101", lookup_array, return_array
-        ),
-        28000,
-    ))
 
-    # Lookup value from a cell
-    cases.append((
-        "Cell reference lookup",
-        sales,
-        build_xlookup_formula(
-            format_cell_reference(2, 2),
-            lookup_array,
-            return_array,
-            lookup_value_is_reference=True,
-        ),
-        28000,
-    ))
-
-    # Cross-workbook references
+def test_cross_workbook_lookup(lookup_workbooks):
+    sheet = lookup_workbooks["sales"].sheets["Sales"]
+    hr_name = lookup_workbooks["hr"].name
     hr_lookup = format_range_reference(
-        2, 2, 7, 2,
-        sheet_name="Employee's Master",
-        workbook_name="Excella_Lookup_HR.xlsx",
+        2, 2, 7, 2, sheet_name="Employee's Master", workbook_name=hr_name
     )
-
     hr_return = format_range_reference(
-        2, 1, 7, 1,
-        sheet_name="Employee's Master",
-        workbook_name="Excella_Lookup_HR.xlsx",
+        2, 1, 7, 1, sheet_name="Employee's Master", workbook_name=hr_name
     )
 
-    cases.append((
-        "Cross-workbook lookup",
-        sales,
-        build_xlookup_formula(
-            201, hr_lookup, hr_return
-        ),
-        "Anita Rao",
-    ))
+    result = evaluate_formula(sheet, build_xlookup_formula(201, hr_lookup, hr_return))
 
-    for name, sheet, formula, expected in cases:
-        print(f"\nTEST: {name}")
-        print(f"Expected: {expected}")
-
-        result = evaluate_formula(sheet, formula)
-
-        pprint(result)
-        print("-" * 50)
-
-
-if __name__ == "__main__":
-    main()
+    assert result["value"] == "Anita Rao"

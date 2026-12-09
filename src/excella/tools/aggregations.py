@@ -3,7 +3,8 @@ import xlwings as xw
 from langchain_core.tools import tool
 
 
-OPERATIONS = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT"}
+# COUNT counts numeric cells; COUNTA counts non-empty cells.
+OPERATIONS = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA"}
 
 
 def column_letter(index: int) -> str:
@@ -52,7 +53,8 @@ def plan_column_aggregation(
         workbook_id: Workbook identifier from the Excel environment.
         sheet_name: Worksheet containing the column.
         column_index: One-based Excel column index.
-        operation: SUM, AVERAGE, MIN, MAX, or COUNT.
+        operation: SUM, AVERAGE, MIN, MAX, COUNT (numeric cells),
+                   or COUNTA (non-empty cells).
         expected_header: Expected column header obtained from
                          column discovery or working context.
     """

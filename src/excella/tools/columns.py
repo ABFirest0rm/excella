@@ -5,6 +5,11 @@ from langchain_core.tools import tool
 
 from excella.excel.environment import get_excel_environment
 
+
+# Keep tool results small when many sheets share a header.
+MAX_OTHER_LOCATIONS = 10
+
+
 @tool
 def search_columns(
     pattern: str,
@@ -18,7 +23,10 @@ def search_columns(
     2. Other sheets of active workbook.
     3. Sheets of other open workbooks.
 
-    Stop at the first search level containing matches.
+    "matches" come from the first search level containing matches.
+    "other_locations" lists matching headers found in lower-priority
+    sheets within the same scope. If the user named a specific sheet
+    or workbook, check that the selected match is in it.
 
     If workbook_id or sheet_name is supplied, restrict the
     search to that scope. A sheet name without a workbook
@@ -178,8 +186,13 @@ def search_columns(
             "error": "No worksheets found in the requested scope."
         }
 
-    # Search level by level
-    all_matches = []
+    # Search level by level. The first level with matches supplies
+    # "matches" (the existing priority). Lower levels in the same scope
+    # are still scanned so the agent can see alternative locations
+    # (e.g. the same header on another sheet) instead of silently
+    # accepting the highest-priority one.
+    all_matches: list[dict] = []
+    other_locations: list[dict] = []
     errors = []
     searched = []
 
@@ -204,9 +217,13 @@ def search_columns(
 
             group_matches.extend(matches)
 
-        if group_matches:
+        if not group_matches:
+            continue
+
+        if not all_matches:
             all_matches = group_matches
-            break
+        else:
+            other_locations.extend(group_matches)
 
     count = len(all_matches)
 
@@ -223,6 +240,7 @@ def search_columns(
         "active_workbook_id": active_id,
         "matches": all_matches,
         "total_matches": count,
+        "other_locations": other_locations[:MAX_OTHER_LOCATIONS],
         "searched": searched,
         "errors": errors,
     }

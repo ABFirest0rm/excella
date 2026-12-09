@@ -8,6 +8,11 @@ from excella.excel.references import (
 )
 from excella.excel.formulas import build_xlookup_formula
 from excella.excel.evaluation import evaluate_formula
+from excella.excel.lookup_results import (
+    GroupResult,
+    group_contiguous_columns,
+    merge_lookup_results,
+)
 from excella.schemas import (
     ExecuteLookupArgs,
     LookupPlan,
@@ -36,8 +41,9 @@ def plan_lookup(
         sheet_name: Worksheet containing the lookup table.
         lookup_column_index: One-based lookup column index.
         expected_lookup_header: Discovered lookup column header.
-        return_column_indices: Contiguous return column indices
-                               in ascending order.
+        return_column_indices: Return column indices in the order the
+                               user wants them. Columns do not need to
+                               be adjacent. Include each column once.
         expected_return_headers: Discovered return headers,
                                  in the same order as the indices.
     """
@@ -56,16 +62,12 @@ def plan_lookup(
     if any(not 1 <= index <= 16384 for index in all_indices):
         return {"status": "error", "reason": "invalid_column_index"}
 
-    if any(
-        right != left + 1
-        for left, right in zip(
-            return_column_indices,
-            return_column_indices[1:],
-        )
-    ):
+    # Noncontiguous and reordered columns are handled by execute_lookup,
+    # which evaluates one formula per contiguous run.
+    if len(set(return_column_indices)) != len(return_column_indices):
         return {
             "status": "error",
-            "reason": "noncontiguous_return_columns",
+            "reason": "duplicate_return_columns",
         }
 
     try:
@@ -197,6 +199,10 @@ def execute_lookup(
 
     Provide exactly one of lookup_value or lookup_cell.
 
+    A successful result includes "fields": one entry per requested
+    column, in the plan's order, with header, column, value and
+    data_type. data_type "blank" means the matched cell is empty.
+
     Args:
         plan: Ready source plan returned by plan_lookup.
               Pass the complete plan without modifying its fields.
@@ -274,27 +280,15 @@ def execute_lookup(
         source_book_name = validated_plan.workbook_name
         source_sheet_name = validated_plan.sheet_name
 
-        qualifiers = {}
+        qualifier_sheet: str | None = None
+        qualifier_book: str | None = None
 
         if source_book_name != execution_book.name:
-            qualifiers = {
-                "workbook_name": source_book_name,
-                "sheet_name": source_sheet_name,
-            }
+            qualifier_book = source_book_name
+            qualifier_sheet = source_sheet_name
 
         elif source_sheet_name != execution_sheet.name:
-            qualifiers = {
-                "sheet_name": source_sheet_name,
-            }
-
-        # Keep both source ranges absolute.
-        reference_options = {
-            "start_absolute_row": True,
-            "start_absolute_column": True,
-            "end_absolute_row": True,
-            "end_absolute_column": True,
-            **qualifiers,
-        }
+            qualifier_sheet = source_sheet_name
 
         start_row = validated_plan.start_row
         end_row = validated_plan.end_row
@@ -302,24 +296,25 @@ def execute_lookup(
         lookup_column = validated_plan.lookup_column_index
         return_columns = validated_plan.return_column_indices
 
-        lookup_array = format_range_reference(
-            start_row,
-            lookup_column,
-            end_row,
-            lookup_column,
-            **reference_options,
-        )
+        def source_range(first_column: int, last_column: int) -> str:
+            # Keep source ranges absolute.
+            return format_range_reference(
+                start_row,
+                first_column,
+                end_row,
+                last_column,
+                start_absolute_row=True,
+                start_absolute_column=True,
+                end_absolute_row=True,
+                end_absolute_column=True,
+                sheet_name=qualifier_sheet,
+                workbook_name=qualifier_book,
+            )
 
-        return_array = format_range_reference(
-            start_row,
-            return_columns[0],
-            end_row,
-            return_columns[-1],
-            **reference_options,
-        )
+        lookup_array = source_range(lookup_column, lookup_column)
 
         # Resolve the lookup key.
-        lookup_argument = lookup_value
+        lookup_argument: str | int | float | bool | None = lookup_value
         lookup_is_reference = False
 
         if lookup_cell is not None:
@@ -340,51 +335,72 @@ def execute_lookup(
             ]
 
             # Determine lookup cell reference qualification.
-            cell_qualifiers = {}
+            cell_qualifier_sheet: str | None = None
+            cell_qualifier_book: str | None = None
 
             if cell_book.name != execution_book.name:
-                cell_qualifiers = {
-                    "workbook_name": cell_book.name,
-                    "sheet_name": cell_sheet.name,
-                }
+                cell_qualifier_book = cell_book.name
+                cell_qualifier_sheet = cell_sheet.name
 
             elif cell_sheet.name != execution_sheet.name:
-                cell_qualifiers = {
-                    "sheet_name": cell_sheet.name,
-                }
+                cell_qualifier_sheet = cell_sheet.name
 
             # Keep the lookup cell reference relative.
             lookup_argument = format_cell_reference(
                 lookup_cell.row_index,
                 lookup_cell.column_index,
-                **cell_qualifiers,
+                sheet_name=cell_qualifier_sheet,
+                workbook_name=cell_qualifier_book,
             )
 
             lookup_is_reference = True
 
-        # Construct the XLOOKUP formula.
-        formula = build_xlookup_formula(
-            lookup_argument,
-            lookup_array,
-            return_array,
-            lookup_value_is_reference=lookup_is_reference,
-            if_not_found=if_not_found,
-            match_mode=match_mode,
-            search_mode=search_mode,
-        )
+        if lookup_argument is None:
+            return {
+                "status": "error",
+                "reason": "provide_exactly_one_lookup_key",
+            }
 
-        # Execute through the generic evaluator.
-        result = evaluate_formula(
-            execution_sheet,
-            formula,
-            allow_arrays=len(return_columns) > 1,
+        # One XLOOKUP per contiguous run of return columns, so
+        # noncontiguous and reordered requests need no model reasoning.
+        group_results = []
+
+        for group in group_contiguous_columns(return_columns):
+            return_array = source_range(group[0], group[-1])
+
+            formula = build_xlookup_formula(
+                lookup_argument,
+                lookup_array,
+                return_array,
+                lookup_value_is_reference=lookup_is_reference,
+                if_not_found=if_not_found,
+                match_mode=match_mode,
+                search_mode=search_mode,
+            )
+
+            # Execute through the generic evaluator.
+            result = evaluate_formula(
+                execution_sheet,
+                formula,
+                allow_arrays=len(group) > 1,
+            )
+
+            group_results.append(GroupResult(
+                columns=group,
+                formula=formula,
+                return_array=return_array,
+                result=result,
+            ))
+
+        merged = merge_lookup_results(
+            validated_plan.expected_return_headers,
+            return_columns,
+            group_results,
         )
 
         return {
-            **result,
-            "formula": formula,
+            **merged,
             "lookup_array": lookup_array,
-            "return_array": return_array,
             "source_workbook_id": validated_plan.workbook_id,
             "source_sheet_name": source_sheet_name,
             "execution_workbook_id": execution_workbook_id,

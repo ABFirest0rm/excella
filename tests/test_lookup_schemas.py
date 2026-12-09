@@ -1,11 +1,14 @@
+"""Unit tests: local Pydantic validation of execute_lookup arguments."""
+
 from copy import deepcopy
 
+import pytest
 from pydantic import ValidationError
 
 from excella.schemas import ExecuteLookupArgs
 
 
-valid_args = {
+VALID_ARGS = {
     "plan": {
         "workbook_id": "123:Test.xlsx",
         "workbook_name": "Test.xlsx",
@@ -24,98 +27,87 @@ valid_args = {
     "lookup_value": "P101",
 }
 
-
-def expect_valid(name, args):
-    result = ExecuteLookupArgs.model_validate(args)
-    print(f"PASS: {name}")
-    return result
-
-
-def expect_invalid(name, args):
-    try:
-        ExecuteLookupArgs.model_validate(args)
-    except ValidationError:
-        print(f"PASS: {name} rejected")
-    else:
-        raise AssertionError(f"FAIL: {name} was accepted")
+CELL_ARGS = {
+    **deepcopy(VALID_ARGS),
+    "lookup_value": None,
+    "lookup_cell": {
+        "workbook_id": "123:Test.xlsx",
+        "sheet_name": "Sales",
+        "row_index": 2,
+        "column_index": 1,
+    },
+}
 
 
-# 1. Valid arguments
-expect_valid("Valid lookup", valid_args)
+def args_with(**changes):
+    args = deepcopy(VALID_ARGS)
+    args.update(changes)
+    return args
 
 
-# 2. Preserve fallback types
-for fallback in ["NOT FOUND", 0, 2.5, False, None, ""]:
-    args = deepcopy(valid_args)
-    args["if_not_found"] = fallback
+def test_valid_arguments():
+    ExecuteLookupArgs.model_validate(VALID_ARGS)
 
-    result = expect_valid(
-        f"Fallback {fallback!r}", args
-    )
+
+@pytest.mark.parametrize("fallback", ["NOT FOUND", 0, 2.5, False, None, ""], ids=repr)
+def test_fallback_value_and_type_preserved(fallback):
+    result = ExecuteLookupArgs.model_validate(args_with(if_not_found=fallback))
 
     assert result.if_not_found == fallback
     assert type(result.if_not_found) is type(fallback)
 
 
-# 3. Misspelled argument
-args = deepcopy(valid_args)
-args["ifa_not_found"] = "NOT FOUND"
-expect_invalid("Misspelled fallback parameter", args)
+def test_misspelled_argument_rejected():
+    with pytest.raises(ValidationError):
+        ExecuteLookupArgs.model_validate(args_with(ifa_not_found="NOT FOUND"))
 
 
-# 4. Invented plan field
-args = deepcopy(valid_args)
-args["plan"]["start_span"] = "D2:D8"
-expect_invalid("Invented plan field", args)
+def test_invented_plan_field_rejected():
+    args = deepcopy(VALID_ARGS)
+    args["plan"]["start_span"] = "D2:D8"
+
+    with pytest.raises(ValidationError):
+        ExecuteLookupArgs.model_validate(args)
 
 
-# 5. Missing required plan field
-args = deepcopy(valid_args)
-del args["plan"]["end_row"]
-expect_invalid("Missing plan field", args)
+def test_missing_plan_field_rejected():
+    args = deepcopy(VALID_ARGS)
+    del args["plan"]["end_row"]
+
+    with pytest.raises(ValidationError):
+        ExecuteLookupArgs.model_validate(args)
 
 
-# 6. Unsupported modes
-args = deepcopy(valid_args)
-args["match_mode"] = 5
-expect_invalid("Invalid match mode", args)
-
-args = deepcopy(valid_args)
-args["search_mode"] = 2
-expect_invalid("Unsupported search mode", args)
+@pytest.mark.parametrize("changes", [{"match_mode": 5}, {"search_mode": 2}])
+def test_unsupported_modes_rejected(changes):
+    with pytest.raises(ValidationError):
+        ExecuteLookupArgs.model_validate(args_with(**changes))
 
 
-# 7. Plan not ready
-args = deepcopy(valid_args)
-args["plan"]["status"] = "needs_review"
-expect_invalid("Plan not ready", args)
+def test_plan_not_ready_rejected():
+    args = deepcopy(VALID_ARGS)
+    args["plan"]["status"] = "needs_review"
+
+    with pytest.raises(ValidationError):
+        ExecuteLookupArgs.model_validate(args)
 
 
-# 8. Valid cell reference
-args = deepcopy(valid_args)
-args["lookup_value"] = None
-
-args["lookup_cell"] = {
-    "workbook_id": "123:Test.xlsx",
-    "sheet_name": "Sales",
-    "row_index": 2,
-    "column_index": 1,
-}
-
-expect_valid("Valid cell reference", args)
+def test_valid_cell_reference():
+    ExecuteLookupArgs.model_validate(CELL_ARGS)
 
 
-# 9. Invalid coordinates
-for row in [0, -1, 1048577, "2", True]:
-    bad_args = deepcopy(args)
-    bad_args["lookup_cell"]["row_index"] = row
-    expect_invalid(f"Invalid row {row!r}", bad_args)
+@pytest.mark.parametrize("row", [0, -1, 1048577, "2", True], ids=repr)
+def test_invalid_cell_coordinates_rejected(row):
+    args = deepcopy(CELL_ARGS)
+    args["lookup_cell"]["row_index"] = row
+
+    with pytest.raises(ValidationError):
+        ExecuteLookupArgs.model_validate(args)
 
 
-# 10. Unexpected cell reference field
-bad_args = deepcopy(args)
-bad_args["lookup_cell"]["address"] = "A2"
-expect_invalid("Unexpected cell reference field", bad_args)
+def test_unexpected_cell_reference_field_rejected():
+    args = deepcopy(CELL_ARGS)
+    args["lookup_cell"]["address"] = "A2"
 
-
-print("\nAll lookup schema tests passed!")
+    with pytest.raises(ValidationError):
+        ExecuteLookupArgs.model_validate(args)

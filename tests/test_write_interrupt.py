@@ -1,79 +1,108 @@
-from pprint import pprint
-from typing import TypedDict
+"""Live Excel tests: human approval of overwrites through the real agent graph.
 
-from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.memory import InMemorySaver
+Converted from an interactive script (input()) that wrote to the user's open
+workbook. Each test now uses a temporary workbook and resumes the graph with
+Command(resume=...), covering approval, rejection and a stale approval (the
+cell changed while approval was pending).
+"""
+
+import itertools
+
+import pytest
 from langgraph.types import Command
 
-from excella.excel.environment import get_excel_environment
 from excella.tools.cells import write_cell
+from fakes import last_tool_result, run_tool_in_agent_graph
 
 
-class TestState(TypedDict):
-    workbook_id: str
-    result: dict
+pytestmark = pytest.mark.excel
 
-print(type(write_cell))
-
-def writer_node(state: TestState):
-    result = write_cell.invoke({
-        "workbook_id": state["workbook_id"],
-        "sheet_name": "Sales_2026",
-        "cell_address": "E14",
-        "value": "=SUM(E2:E13)",
-    })
-
-    return {"result": result}
+_threads = itertools.count()
 
 
-builder = StateGraph(TestState)
+@pytest.fixture
+def occupied(sales_2026_book):
+    """A workbook whose E14 already holds a total formula."""
 
-builder.add_node("writer", writer_node)
-builder.add_edge(START, "writer")
-builder.add_edge("writer", END)
-
-graph = builder.compile(checkpointer=InMemorySaver())
-
-config = {
-    "configurable": {
-        "thread_id": "write-interrupt-test"
-    }
-}
+    book, workbook_id = sales_2026_book
+    sheet = book.sheets["Sales_2026"]
+    sheet.range("E14").formula = "=SUM(E2:E13)"
+    return sheet, workbook_id
 
 
-environment = get_excel_environment()
-
-workbook = next(
-    (
-        wb for wb in environment.workbooks
-        if wb.name == "Excella_Test_Workbook.xlsx"
-    ),
-    None,
-)
-
-if workbook is None:
-    raise RuntimeError("Open the test workbook first.")
-
-
-result = graph.invoke({
-    "workbook_id": workbook.id,
-    "result": {},
-}, config=config)
-
-
-if "__interrupt__" in result:
-    request = result["__interrupt__"][0].value
-
-    print("\nAPPROVAL REQUEST:")
-    pprint(request)
-
-    approved = input("\nApprove overwrite? (y/n): ").strip().lower() == "y"
-
-    result = graph.invoke(
-        Command(resume=approved),
-        config=config,
+def start_overwrite(workbook_id):
+    return run_tool_in_agent_graph(
+        write_cell,
+        {
+            "workbook_id": workbook_id,
+            "sheet_name": "Sales_2026",
+            "cell_address": "E14",
+            "value": "=AVERAGE(E2:E13)",
+        },
+        thread_id=f"hitl-{next(_threads)}",
     )
 
 
-print("\nFINAL RESULT:")
-pprint(result)
+def test_overwrite_pauses_with_approval_request(occupied):
+    sheet, workbook_id = occupied
+
+    graph, config, state = start_overwrite(workbook_id)
+
+    request = state["__interrupt__"][0].value
+    assert request == {
+        "type": "overwrite_approval",
+        "workbook_id": workbook_id,
+        "sheet_name": "Sales_2026",
+        "address": "E14",
+        "existing_value": 138000.0,
+        "existing_formula": "=SUM(E2:E13)",
+        "proposed_value": "=AVERAGE(E2:E13)",
+    }
+    assert graph.get_state(config).next == ("tools",)
+    assert sheet.range("E14").formula == "=SUM(E2:E13)"  # untouched while pending
+
+
+def test_approved_overwrite_is_written_and_verified(occupied):
+    sheet, workbook_id = occupied
+    graph, config, _ = start_overwrite(workbook_id)
+
+    state = graph.invoke(Command(resume=True), config)
+
+    result = last_tool_result(state)
+    assert result["status"] == "success", result
+    assert result["formula"] == "=AVERAGE(E2:E13)"
+    assert result["value"] == 11500.0
+    assert sheet.range("E14").formula == "=AVERAGE(E2:E13)"
+
+
+def test_rejected_overwrite_leaves_cell_unchanged(occupied):
+    sheet, workbook_id = occupied
+    graph, config, _ = start_overwrite(workbook_id)
+
+    state = graph.invoke(Command(resume=False), config)
+
+    assert last_tool_result(state) == {"status": "cancelled", "reason": "overwrite_rejected"}
+    assert sheet.range("E14").formula == "=SUM(E2:E13)"
+
+
+def test_stale_approval_is_cancelled(occupied):
+    sheet, workbook_id = occupied
+    graph, config, _ = start_overwrite(workbook_id)
+
+    # The user edits the cell in Excel while the approval is pending.
+    sheet.range("E14").value = 5
+
+    state = graph.invoke(Command(resume=True), config)
+
+    assert last_tool_result(state) == {"status": "cancelled", "reason": "cell_content_changed"}
+    assert sheet.range("E14").value == 5  # the user's edit survives
+
+
+def test_conversation_continues_after_rejection(occupied):
+    _, workbook_id = occupied
+    graph, config, _ = start_overwrite(workbook_id)
+
+    state = graph.invoke(Command(resume=False), config)
+
+    assert state["messages"][-1].content == "done"
+    assert "__interrupt__" not in state

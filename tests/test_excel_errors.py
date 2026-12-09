@@ -1,57 +1,50 @@
+"""Unit tests: decoding Excel's COM error encoding.
+
+Converted from a print-only script: the printed decode table is now asserted.
+"""
+
+import pytest
+
 from excella.excel.errors import (
-    decode_excel_error,
     EXCEL_ERROR_LABELS,
+    ExcelError,
+    decode_excel_error,
+    is_excel_error,
 )
 
 
-results = [
-    -2146826281,
-    -2146826252,
-    -2146826273,
-    -2146826259,
-    -2146826265,
-    -2146826246,
-    -2146826288,
-    -2146826243,
-    -2146826281.0,
-    138000.0,
-    True,
-    "Hello",
-]
+@pytest.mark.parametrize(
+    "com_value, expected, label",
+    [
+        (-2146826281, ExcelError.DIV0, "#DIV/0!"),
+        (-2146826252, ExcelError.NUM, "#NUM!"),
+        (-2146826273, ExcelError.VALUE, "#VALUE!"),
+        (-2146826259, ExcelError.NAME, "#NAME?"),
+        (-2146826265, ExcelError.REF, "#REF!"),
+        (-2146826246, ExcelError.NA, "#N/A"),
+        (-2146826288, ExcelError.NULL, "#NULL!"),
+        (-2146826243, ExcelError.SPILL, "#SPILL!"),
+    ],
+)
+def test_known_errors_decoded(com_value, expected, label):
+    assert is_excel_error(com_value)
+    assert decode_excel_error(com_value) is expected
+    assert EXCEL_ERROR_LABELS[expected] == label
 
 
-for result in results:
-    error = decode_excel_error(result)
-
-    if error is not None:
-        print(
-            f"{result!r} -> "
-            f"{error.name} ({error.value}) "
-            f"{EXCEL_ERROR_LABELS[error]}"
-        )
-    else:
-        print(f"{result!r} -> Not a recognised Excel error")
+@pytest.mark.parametrize(
+    "value",
+    # A float with an error's numeric value is a real number, not an error.
+    [-2146826281.0, 138000.0, True, "Hello", 100, None],
+    ids=repr,
+)
+def test_non_errors_not_decoded(value):
+    assert not is_excel_error(value)
+    assert decode_excel_error(value) is None
 
 
-from excella.excel.errors import is_excel_error
+def test_unknown_error_code_detected_but_not_decoded():
+    unknown_error = 0x800AFFFF - (2**32)
 
-
-print("\nTesting error detection:")
-
-unknown_error = 0x800AFFFF - (2**32)
-
-results = [
-    -2146826281,
-    -2146826281.0,
-    138000.0,
-    unknown_error,
-    True,
-    100,
-]
-
-for result in results:
-    print(
-        f"{result!r} -> "
-        f"is_error={is_excel_error(result)}, "
-        f"decoded={decode_excel_error(result)!r}"
-    )
+    assert is_excel_error(unknown_error)
+    assert decode_excel_error(unknown_error) is None

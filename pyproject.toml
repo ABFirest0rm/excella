@@ -31,6 +31,14 @@ excella = "excella:main"
 requires = ["uv_build>=0.12.4,<0.13.0"]
 build-backend = "uv_build"
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+markers = [
+    "excel: needs a live Microsoft Excel instance (opt in with --run-excel)",
+    "gemini: calls the live Gemini API (opt in with --run-gemini)",
+]
+
 [dependency-groups]
 dev = [
     "mypy>=2.4.1",
