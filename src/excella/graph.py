@@ -24,6 +24,7 @@ from typing import Any
 from dotenv import load_dotenv
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.rate_limiters import InMemoryRateLimiter
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
@@ -45,6 +46,7 @@ from excella.tools.lookups import execute_lookup, plan_lookup
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_LLM_TIMEOUT_SECONDS = 60.0
 DEFAULT_LLM_MAX_RETRIES = 2
+DEFAULT_MAX_RPM = 12
 
 # Each tool call costs two steps (agent + tools), so 30 steps allow about
 # 14 tool calls in one user turn: enough for multi-step requests, small
@@ -66,11 +68,45 @@ TOOLS: list[BaseTool] = [
     execute_lookup,
 ]
 
+@lru_cache(maxsize=None)
+def get_rate_limiter(max_rpm: int) -> InMemoryRateLimiter | None:
+    """Return a shared rate limiter for the configured RPM."""
+
+    if max_rpm < 0:
+        raise ValueError("EXCELLA_MAX_RPM must be non-negative")
+
+    if max_rpm == 0:
+        return None
+
+    return InMemoryRateLimiter(
+        requests_per_second=max_rpm / 60,
+        check_every_n_seconds=0.1,
+        max_bucket_size=1,
+    )
+
+def get_max_rpm() -> int:
+    """Read and validate the configured API request limit."""
+
+    raw_value = os.getenv("EXCELLA_MAX_RPM", str(DEFAULT_MAX_RPM))
+
+    try:
+        max_rpm = int(raw_value)
+    except ValueError as exc:
+        raise ValueError(
+            "EXCELLA_MAX_RPM must be a non-negative integer"
+        ) from exc
+
+    if max_rpm < 0:
+        raise ValueError("EXCELLA_MAX_RPM must be non-negative")
+
+    return max_rpm
+
 
 def build_llm() -> BaseChatModel:
     """Create the Gemini chat model from environment configuration."""
 
     load_dotenv()
+    max_rpm = get_max_rpm()
 
     # Imported here so offline tests never construct a provider client.
     from langchain_google_genai import ChatGoogleGenerativeAI
@@ -84,6 +120,7 @@ def build_llm() -> BaseChatModel:
         max_retries=int(
             os.getenv("EXCELLA_LLM_MAX_RETRIES", DEFAULT_LLM_MAX_RETRIES)
         ),
+        rate_limiter=get_rate_limiter(max_rpm),
     )
 
 

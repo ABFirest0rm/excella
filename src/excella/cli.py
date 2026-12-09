@@ -20,6 +20,7 @@ from importlib.metadata import PackageNotFoundError, version
 
 from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage
+from langchain_core.exceptions import ModelRateLimitError
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
@@ -128,7 +129,7 @@ def main(argv: list[str] | None = None) -> None:
         except (EOFError, KeyboardInterrupt):
             break
 
-        if user_input.lower() == "exit":
+        if user_input.lower() == "/exit":
             break
 
         if not user_input:
@@ -144,6 +145,12 @@ def main(argv: list[str] | None = None) -> None:
 
         except KeyboardInterrupt:
             print("\n[interrupted]")
+
+        except ModelRateLimitError:
+            print("\n[error] API rate limit or quota exceeded.")
+            print("Try again later or check your API quota.")
+            print("If this request involved Excel changes, "
+                "check the workbook before retrying.")
 
         except Exception as exc:  # noqa: BLE001 - keep the REPL alive
             print(f"\n[error] {type(exc).__name__}: {exc}")

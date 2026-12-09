@@ -89,7 +89,7 @@ def info_lines(info: BannerInfo) -> list[str]:
         "",
         f"{info.model} · thinking: {thinking} · {workbooks}",
         "Overwrites need your approval · plans are revalidated on live data",
-        'Type a request, or "exit" to quit',
+        'Type a request, or "/exit" to quit',
     ]
 
 
