@@ -93,6 +93,7 @@ def test_default_tool_registry():
         "execute_calculation",
         "plan_lookup",
         "execute_lookup",
+        "add_lookup_columns",
     ]
 
 

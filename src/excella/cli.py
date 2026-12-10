@@ -28,6 +28,12 @@ from excella.banner import BannerInfo, print_banner
 from excella.graph import DEFAULT_MODEL, get_graph
 from excella.instrumentation import TimingCallbackHandler
 
+from prompt_toolkit import PromptSession
+from prompt_toolkit.completion import WordCompleter
+
+SLASH_COMMANDS = {
+    "/exit": "Exit Excella",
+}
 
 def banner_info() -> BannerInfo:
     """Collect the real session details shown in the startup banner."""
@@ -75,6 +81,37 @@ def _print_update(update: dict) -> None:
                 print(message.content)
 
 
+def print_approval_request(request: dict) -> None:
+    """Display the proposed Excel modification."""
+
+    print("\n=== APPROVAL REQUEST ===")
+
+    if request.get("type") != "column_range_fill_approval":
+        print(request)
+        return
+
+    print("Operation: Append formula columns")
+    print(f"Workbook:  {request['workbook_id']}")
+    print(f"Worksheet: {request['sheet_name']}")
+    print(f"Range:     {request['address']}")
+    print(f"Cells:     {request['cell_count']}")
+    print("Overwrite: No")
+
+    print("\nProposed columns:")
+
+    for header, formula in zip(
+        request["headers"],
+        request["formulas"],
+    ):
+        print(f"  {header}")
+        print(f"    {formula}")
+
+    print("\nExisting cells will not be overwritten.")
+    print("New data cells will use General number formatting.")
+    print("New headers inherit adjacent formatting using the clipboard.")
+    print("New columns will be auto-fitted.")
+
+
 def run_turn(graph, graph_input, config, timing: TimingCallbackHandler | None) -> None:
     """Run one user turn, including any approval round trips."""
 
@@ -97,8 +134,7 @@ def run_turn(graph, graph_input, config, timing: TimingCallbackHandler | None) -
         if pending_interrupt is None:
             break
 
-        print("\n=== APPROVAL REQUEST ===")
-        print(pending_interrupt.value)
+        print_approval_request(pending_interrupt.value)
 
         approved = input("Approve? (y/n): ").strip().lower() == "y"
         graph_input = Command(resume=approved)
@@ -123,9 +159,19 @@ def main(argv: list[str] | None = None) -> None:
     timing = None if args.no_timing else TimingCallbackHandler()
     config = {"configurable": {"thread_id": args.thread_id or f"excella-{uuid.uuid4()}"}}
 
+    session: PromptSession[str] = PromptSession(
+        completer=WordCompleter(
+            list(SLASH_COMMANDS),
+            meta_dict=SLASH_COMMANDS,
+            ignore_case=True,
+            sentence=True,
+        ),
+        complete_while_typing=True,
+    )
+
     while True:
         try:
-            user_input = input("\nYou: ").strip()
+            user_input = session.prompt("\nYou: ").strip()
         except (EOFError, KeyboardInterrupt):
             break
 

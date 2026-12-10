@@ -26,7 +26,7 @@ from excella.tools.aggregations import plan_column_aggregation
 from excella.tools.calculations import execute_calculation
 from excella.tools.cells import write_cell
 from excella.tools.columns import search_columns
-from excella.tools.lookups import execute_lookup, plan_lookup
+from excella.tools.lookups import execute_lookup, plan_lookup, add_lookup_columns
 
 
 # Same list as excella.graph.tools. Not imported from graph.py because
@@ -38,6 +38,7 @@ TOOLS = [
     execute_calculation,
     plan_lookup,
     execute_lookup,
+    add_lookup_columns,
 ]
 
 VERSIONS = (

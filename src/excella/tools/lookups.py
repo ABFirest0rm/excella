@@ -1,6 +1,9 @@
 import xlwings as xw
 from langchain_core.tools import tool
 
+from langgraph.errors import GraphInterrupt
+
+from excella.tools.cells import fill_column_range
 from excella.tools.aggregations import validate_column_header
 from excella.excel.references import (
     format_cell_reference,
@@ -17,6 +20,7 @@ from excella.schemas import (
     ExecuteLookupArgs,
     LookupPlan,
     LookupCellReference,
+    AddLookupColumnsArgs,
 )
 
 
@@ -417,4 +421,170 @@ def execute_lookup(
 
 execute_lookup.handle_validation_error = (
     lambda exc: f"Invalid lookup arguments: {exc}"
+)
+
+@tool(args_schema=AddLookupColumnsArgs)
+def add_lookup_columns(
+    plan: LookupPlan,
+    destination_workbook_id: str,
+    destination_sheet_name: str,
+    key_column_index: int,
+    expected_key_header: str,
+    headers: list[str] | None = None,
+    if_not_found: str | int | float | bool | None = None,
+    match_mode: int = 0,
+    search_mode: int = 1,
+) -> dict:
+    """Append columns populated with XLOOKUP formulas.
+
+    Uses a validated source lookup plan and a discovered
+    destination key column.
+
+    New columns are appended without overwriting existing data.
+    Requires user approval before writing.
+
+    Optional headers override the source return column names.
+    """
+
+    try:
+        # 1. Revalidate the existing source plan.
+        current_plan = plan_lookup.invoke({
+            "workbook_id": plan.workbook_id,
+            "sheet_name": plan.sheet_name,
+            "lookup_column_index": plan.lookup_column_index,
+            "expected_lookup_header": plan.expected_lookup_header,
+            "return_column_indices": plan.return_column_indices,
+            "expected_return_headers": plan.expected_return_headers,
+        })
+
+        if current_plan["status"] != "ready":
+            return current_plan
+
+        validated_plan = LookupPlan.model_validate(current_plan)
+
+        if (
+            plan.start_row != validated_plan.start_row
+            or plan.end_row != validated_plan.end_row
+            or plan.return_last_rows != validated_plan.return_last_rows
+        ):
+            return {
+                "status": "error",
+                "reason": "stale_plan",
+                "current_plan": current_plan,
+            }
+
+        # 2. Resolve the destination workbook and sheet.
+        pid, workbook_name = destination_workbook_id.split(":", 1)
+
+        app = xw.apps[int(pid)]
+        workbook = app.books[workbook_name]
+        sheet = workbook.sheets[destination_sheet_name]
+
+        # V1 enrichment supports same-workbook lookups.
+        if validated_plan.workbook_id != destination_workbook_id:
+            return {
+                "status": "error",
+                "reason": "cross_workbook_write_not_supported",
+            }
+
+        # 3. Validate the destination lookup key header.
+        actual_header = sheet.cells(1, key_column_index).value
+
+        if not validate_column_header(
+            actual_header,
+            expected_key_header,
+        ):
+            return {
+                "status": "error",
+                "reason": "destination_header_mismatch",
+                "expected_header": expected_key_header,
+                "actual_header": actual_header,
+            }
+
+        # 4. Determine output headers.
+        output_headers = (
+            validated_plan.expected_return_headers
+            if headers is None
+            else headers
+        )
+
+        return_columns = validated_plan.return_column_indices
+
+        if len(output_headers) != len(return_columns):
+            return {
+                "status": "error",
+                "reason": "header_count_mismatch",
+            }
+
+        # 5. Determine source sheet qualification.
+        qualifier_sheet = (
+            validated_plan.sheet_name
+            if validated_plan.sheet_name != sheet.name
+            else None
+        )
+
+        # Build a fully absolute single-column source range.
+        def source_range(column_index: int) -> str:
+            return format_range_reference(
+                validated_plan.start_row,
+                column_index,
+                validated_plan.end_row,
+                column_index,
+                start_absolute_row=True,
+                start_absolute_column=True,
+                end_absolute_row=True,
+                end_absolute_column=True,
+                sheet_name=qualifier_sheet,
+            )
+
+        lookup_array = source_range(
+            validated_plan.lookup_column_index
+        )
+
+        # 6. Build the relative destination key reference.
+        # For column A, this produces $A2.
+        lookup_argument = format_cell_reference(
+            2,
+            key_column_index,
+            absolute_column=True,
+        )
+
+        # 7. Generate one scalar XLOOKUP per return column.
+        formulas = []
+
+        for column_index in return_columns:
+            formula = build_xlookup_formula(
+                lookup_argument,
+                lookup_array,
+                source_range(column_index),
+                lookup_value_is_reference=True,
+                if_not_found=if_not_found,
+                match_mode=match_mode,
+                search_mode=search_mode,
+            )
+
+            formulas.append(formula)
+
+        # 8. Delegate placement, approval and writing.
+        return fill_column_range(
+            workbook_id=destination_workbook_id,
+            sheet_name=destination_sheet_name,
+            key_column_index=key_column_index,
+            headers=output_headers,
+            formulas=formulas,
+        )
+
+    except GraphInterrupt:
+        raise
+
+    except Exception as exc:
+        return {
+            "status": "error",
+            "reason": "lookup_enrichment_failed",
+            "message": str(exc),
+        }
+
+
+add_lookup_columns.handle_validation_error = (
+    lambda exc: f"Invalid enrichment arguments: {exc}"
 )

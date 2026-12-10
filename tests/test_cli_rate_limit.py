@@ -1,14 +1,22 @@
-
 from langchain_core.exceptions import ModelRateLimitError
 
 from excella import cli
 
+
 def test_cli_handles_rate_limit(monkeypatch, capsys):
     inputs = iter(["Calculate total sales", "/exit"])
 
+    class FakePromptSession:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def prompt(self, *args, **kwargs):
+            return next(inputs)
+
     monkeypatch.setattr(
-        "builtins.input",
-        lambda prompt: next(inputs),
+        cli,
+        "PromptSession",
+        FakePromptSession,
     )
 
     monkeypatch.setattr(cli, "get_graph", lambda: object())

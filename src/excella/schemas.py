@@ -107,3 +107,53 @@ class ExecuteLookupArgs(BaseModel):
         if value not in (-1, 1):
             raise ValueError("search_mode must be -1 or 1")
         return value
+
+class AddLookupColumnsArgs(BaseModel):
+    """Arguments for append-only XLOOKUP enrichment."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    plan: LookupPlan
+
+    destination_workbook_id: str
+    destination_sheet_name: str
+
+    key_column_index: int = Field(ge=1, le=16384)
+    expected_key_header: str
+
+    headers: list[str] | SkipJsonSchema[None] = Field(
+        default=None,
+        description=(
+            "Optional custom destination headers in the requested "
+            "return column order. Omit to use source headers."
+        ),
+    )
+
+    if_not_found: str | int | float | bool | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Literal fallback value when no match exists.",
+    )
+
+    match_mode: int = Field(
+        default=0,
+        description="0 exact, -1 next smaller, 1 next larger, 2 wildcard.",
+    )
+
+    search_mode: int = Field(
+        default=1,
+        description="1 first-to-last, -1 last-to-first.",
+    )
+
+    @field_validator("match_mode")
+    @classmethod
+    def validate_match_mode(cls, value: int) -> int:
+        if value not in (-1, 0, 1, 2):
+            raise ValueError("match_mode must be -1, 0, 1, or 2")
+        return value
+
+    @field_validator("search_mode")
+    @classmethod
+    def validate_search_mode(cls, value: int) -> int:
+        if value not in (-1, 1):
+            raise ValueError("search_mode must be -1 or 1")
+        return value
