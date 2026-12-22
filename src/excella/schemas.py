@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 
@@ -157,3 +157,94 @@ class AddLookupColumnsArgs(BaseModel):
         if value not in (-1, 1):
             raise ValueError("search_mode must be -1 or 1")
         return value
+
+class PlanChartArgs(BaseModel):
+    """Input arguments for native Excel chart planning."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    workbook_id: str
+    sheet_name: str
+
+    chart_type: Literal["column", "bar", "line", "pie"]
+
+    category_column_index: int = Field(ge=1, le=16384)
+    expected_category_header: str
+
+    series_column_indices: list[int] = Field(
+        min_length=1,
+        max_length=5,
+    )
+
+    expected_series_headers: list[str]
+
+    destination: Literal[
+        "same_sheet", "new_sheet"
+    ] = "same_sheet"
+
+    new_sheet_name: str | SkipJsonSchema[None] = Field(
+        default=None,
+        description=(
+            "Optional name for a new destination worksheet. "
+            "Only provide when destination is 'new_sheet'. "
+            "Omit entirely when destination is 'same_sheet'."
+        ),
+    )
+    title: str | SkipJsonSchema[None] = None
+
+    @model_validator(mode="after")
+    def validate_chart(self) -> "PlanChartArgs":
+        indices = self.series_column_indices
+
+        if any(not 1 <= index <= 16384 for index in indices):
+            raise ValueError("Invalid series column index")
+
+        if len(indices) != len(self.expected_series_headers):
+            raise ValueError("Series header count mismatch")
+
+        if len(set(indices)) != len(indices):
+            raise ValueError("Duplicate series columns")
+
+        if self.category_column_index in indices:
+            raise ValueError(
+                "Category column cannot also be a series column"
+            )
+
+        if self.chart_type == "pie" and len(indices) != 1:
+            raise ValueError("Pie charts require exactly one series")
+
+        if (
+            self.destination == "same_sheet"
+            and self.new_sheet_name is not None
+        ):
+            raise ValueError(
+                "New worksheet name requires new_sheet destination"
+            )
+
+        return self
+
+
+class ChartPlan(BaseModel):
+    """Validated proposal returned by plan_chart."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    request: PlanChartArgs
+    workbook_name: str
+
+    start_row: int = Field(ge=2, le=2)
+    end_row: int = Field(ge=2, le=1048576)
+
+    destination_sheet_name: str
+    destination_address: str
+
+    chart_title: str
+
+    status: Literal["ready"]
+
+class CreateChartArgs(BaseModel):
+    """Arguments for approval-gated chart creation."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    plan: ChartPlan

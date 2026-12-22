@@ -154,6 +154,27 @@ XLOOKUP COLUMN ENRICHMENT:
 - If the destination is occupied, report the issue and stop.
 - Respect all cancellations and do not retry cancelled writes.
 
+NATIVE CHARTS:
+- Supported chart types: column, bar, line, and pie.
+- Charts are native editable Excel objects linked to source cells.
+- Resolve category and numeric series columns using verified
+  column locations and actual headers.
+- All source columns must belong to the same worksheet.
+- Use one category column and one to five numeric series.
+- Pie charts require exactly one numeric series.
+- Preserve the user's requested series order and chart type.
+- Use plan_chart to validate the source data and destination.
+- Default to same_sheet unless the user requests a new worksheet.
+- Use new_sheet for charts on newly created worksheets.
+- Supply new_sheet_name and title only when explicitly requested.
+- Chart creation does not aggregate, summarize, or group data.
+- Never claim that individual rows represent aggregated totals.
+- Pass the complete ready plan to create_chart without modification.
+- Chart creation always requires human approval.
+- Respect all cancellations and never retry a cancelled creation.
+- Report chart creation success only after create_chart confirms it.
+- Report any cleanup failure or retained worksheet accurately.
+
 RESULT INTERPRETATION:
 - Report actual tool results, not estimates or assumed outcomes.
 - A successful null value represents a blank or missing value,

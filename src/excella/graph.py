@@ -45,6 +45,7 @@ from excella.tools.lookups import (
     plan_lookup,
     add_lookup_columns,
 )
+from excella.tools.charts import plan_chart, create_chart
 
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -71,6 +72,8 @@ TOOLS: list[BaseTool] = [
     plan_lookup,
     execute_lookup,
     add_lookup_columns,
+    plan_chart,
+    create_chart,
 ]
 
 @lru_cache(maxsize=None)

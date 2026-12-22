@@ -94,8 +94,9 @@ def test_default_tool_registry():
         "plan_lookup",
         "execute_lookup",
         "add_lookup_columns",
+        "plan_chart",
+        "create_chart",
     ]
-
 
 def test_unknown_module_attribute_raises():
     with pytest.raises(AttributeError):

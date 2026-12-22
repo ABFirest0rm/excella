@@ -27,7 +27,7 @@ from excella.tools.calculations import execute_calculation
 from excella.tools.cells import write_cell
 from excella.tools.columns import search_columns
 from excella.tools.lookups import execute_lookup, plan_lookup, add_lookup_columns
-
+from excella.tools.charts import plan_chart, create_chart
 
 # Same list as excella.graph.tools. Not imported from graph.py because
 # importing it constructs the Gemini client and loads .env.
@@ -39,6 +39,8 @@ TOOLS = [
     plan_lookup,
     execute_lookup,
     add_lookup_columns,
+    plan_chart,
+    create_chart,
 ]
 
 VERSIONS = (
@@ -207,6 +209,24 @@ def test_non_scalar_values_rejected(field, bad):
     with pytest.raises(Exception):
         ExecuteLookupArgs.model_validate({**BASE_ARGS, field: bad})
 
+def test_chart_tool_schema():
+    planning = gemini_properties(plan_chart)
+    props = planning["properties"]
+
+    assert set(props["chart_type"]["enum"]) == {
+        "column", "bar", "line", "pie"
+    }
+
+    assert props["series_column_indices"]["type"] == "ARRAY"
+
+    execution = gemini_properties(create_chart)
+
+    assert execution["properties"]["plan"]["type"] == "OBJECT"
+    assert set(execution["required"]) == {"plan"}
+
+    nested = execution["properties"]["plan"]["properties"]
+
+    assert nested["request"]["type"] == "OBJECT"
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

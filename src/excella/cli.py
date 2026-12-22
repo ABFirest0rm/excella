@@ -27,6 +27,7 @@ from langgraph.types import Command
 from excella.banner import BannerInfo, print_banner
 from excella.graph import DEFAULT_MODEL, get_graph
 from excella.instrumentation import TimingCallbackHandler
+from excella.tools.aggregations import column_letter
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import WordCompleter
@@ -85,6 +86,44 @@ def print_approval_request(request: dict) -> None:
     """Display the proposed Excel modification."""
 
     print("\n=== APPROVAL REQUEST ===")
+
+    if request.get("type") == "chart_creation_approval":
+        print("Operation: Create native Excel chart")
+        print(f"Workbook: {request['workbook_id']}")
+        print(f"Source: {request['source_sheet']}")
+        print(f"Destination: {request['destination_sheet']}")
+        print(f"Placement: {request['address']}")
+        print(f"Type: {request['chart_type']}")
+        print(f"Title: {request['chart_title']}")
+
+        start = request["start_row"]
+        end = request["end_row"]
+
+        category = column_letter(request["category_column"])
+
+        print(
+            f"\nCategories: {request['category']} "
+            f"({category}{start}:{category}{end})"
+        )
+
+        print("\nSeries:")
+
+        for header, index in zip(
+            request["series"],
+            request["series_columns"],
+        ):
+            column = column_letter(index)
+
+            print(f"  {header} ({column}{start}:{column}{end})")
+
+        if request["will_create_sheet"]:
+            print("\nA new worksheet will be created.")
+            print("The worksheet may remain if chart creation fails.")
+
+        print("\nExisting cell values will not be overwritten.")
+        print("The chart will remain linked to its source data.")
+
+        return
 
     if request.get("type") != "column_range_fill_approval":
         print(request)
