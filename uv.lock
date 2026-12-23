@@ -803,6 +803,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "pypdf" },
     { name = "python-dotenv" },
+    { name = "rich" },
     { name = "xlwings" },
 ]
 
@@ -829,6 +830,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.13.5" },
     { name = "pypdf", specifier = ">=7.1.0" },
     { name = "python-dotenv", specifier = ">=1.2.3" },
+    { name = "rich", specifier = ">=15.0.0" },
     { name = "xlwings", specifier = ">=0.37.4" },
 ]
 

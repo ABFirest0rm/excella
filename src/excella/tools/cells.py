@@ -1,3 +1,4 @@
+import logging
 from datetime import date, datetime
 
 import xlwings as xw
@@ -5,6 +6,8 @@ from langchain_core.tools import tool
 from langgraph.types import interrupt
 from langgraph.errors import GraphInterrupt
 from langgraph.func import task
+
+logger = logging.getLogger(__name__)
 
 MAX_WRITE_CELLS = 10_000
 
@@ -30,7 +33,7 @@ def inspect_cell(
     cell_address: str,
 ) -> dict:
 
-    print("EXECUTING CELL INSPECTION")
+    logger.debug("Executing cell inspection")
 
     pid, workbook_name = workbook_id.split(":", 1)
 
@@ -443,8 +446,8 @@ def write_cell(
         existing_value = original["existing_value"]
         existing_formula = original["existing_formula"]
 
-        print("ORIGINAL VALUE:", existing_value)
-        print("LIVE VALUE:", cell.value)
+        logger.debug("Original value: %r", existing_value)
+        logger.debug("Live value: %r", cell.value)
 
         # Determine the actual content stored in the cell.
         has_formula = (
@@ -479,7 +482,7 @@ def write_cell(
             isinstance(existing_formula, str)
             and existing_formula.startswith("=")
             ):
-            print("ABOUT TO INTERRUPT")
+            logger.debug("About to interrupt")
             decision = interrupt({
                 "type": "overwrite_approval",
                 "workbook_id": workbook_id,
@@ -490,7 +493,7 @@ def write_cell(
                 "proposed_value": value,
                 })
 
-            print("INTERRUPT BLOCK PASSED")
+            logger.debug("Interrupt block passed")
             if decision is not True:
                 return {
                     "status": "cancelled",

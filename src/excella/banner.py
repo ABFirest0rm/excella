@@ -11,7 +11,11 @@ design is reproduced exactly in 6 lines:
     ███             rows 9-10  first column
     ███ ███ ███     rows 11-12 full width
 
-No dependencies: colour uses ANSI escape codes, enabled on Windows consoles
+Terminals known to draw the finer block glyphs (Windows Terminal, VS Code)
+also get a small gap between vertically stacked cells. The legacy console's
+default font lacks those glyphs, so it keeps the solid logo.
+
+Colour uses ANSI escape codes, enabled on Windows consoles
 when possible, and is skipped when NO_COLOR is set or output is not a
 terminal. Consoles that cannot encode the block characters get an ASCII
 version.
@@ -21,6 +25,8 @@ import os
 import sys
 from dataclasses import dataclass
 from typing import TextIO
+
+from rich.console import detect_legacy_windows
 
 # The original logo: 1 = green cell. 12 rows x 3 columns.
 LOGO_CELLS = [
@@ -51,10 +57,13 @@ class BannerInfo:
     workbook_count: int | None  # None means Excel was not detected
 
 
-def logo_lines(*, unicode: bool = True) -> list[str]:
+def logo_lines(*, unicode: bool = True, gaps: bool = False) -> list[str]:
     """Render the logo, two spreadsheet rows per line."""
 
-    if unicode:
+    if unicode and gaps:
+        # Lower 6/8 and 3/8 blocks leave a sliver of space above each cell.
+        glyphs = {(True, True): "▆", (True, False): "▀", (False, True): "▃", (False, False): " "}
+    elif unicode:
         glyphs = {(True, True): "█", (True, False): "▀", (False, True): "▄", (False, False): " "}
     else:
         glyphs = {(True, True): "#", (True, False): "#", (False, True): "#", (False, False): " "}
@@ -93,8 +102,14 @@ def info_lines(info: BannerInfo) -> list[str]:
     ]
 
 
-def render_banner(info: BannerInfo, *, color: bool = False, unicode: bool = True) -> str:
-    logo = logo_lines(unicode=unicode)
+def render_banner(
+    info: BannerInfo,
+    *,
+    color: bool = False,
+    unicode: bool = True,
+    gaps: bool = False,
+) -> str:
+    logo = logo_lines(unicode=unicode, gaps=gaps)
     text = info_lines(info)
 
     if not unicode:
@@ -151,10 +166,21 @@ def supports_color(stream: TextIO) -> bool:
     return _enable_windows_ansi(stream)
 
 
+def is_modern_terminal() -> bool:
+    """True for terminals that draw the finer block and braille glyphs."""
+
+    # A legacy console started from VS Code inherits its environment
+    # variables, so those alone are not enough.
+    if detect_legacy_windows():
+        return False
+
+    return bool(os.environ.get("WT_SESSION")) or os.environ.get("TERM_PROGRAM") == "vscode"
+
+
 def supports_unicode(stream: TextIO) -> bool:
     encoding = getattr(stream, "encoding", None) or "ascii"
     try:
-        "█▀▄·".encode(encoding)
+        "█▀▄▆▃·".encode(encoding)
         return True
     except (UnicodeEncodeError, LookupError):
         return False
@@ -162,5 +188,10 @@ def supports_unicode(stream: TextIO) -> bool:
 
 def print_banner(info: BannerInfo, stream: TextIO | None = None) -> None:
     out = stream or sys.stdout
-    out.write(render_banner(info, color=supports_color(out), unicode=supports_unicode(out)))
+    out.write(render_banner(
+        info,
+        color=supports_color(out),
+        unicode=supports_unicode(out),
+        gaps=is_modern_terminal(),
+    ))
     out.flush()

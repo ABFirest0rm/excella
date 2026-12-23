@@ -1,21 +1,23 @@
-"""Interactive debugging runner for the Excella agent.
+"""Interactive runner for the Excella agent.
 
     uv run python -m excella.cli            # or: uv run excella
+    uv run python -m excella.cli --debug    # nodes, tool calls and results
     uv run python -m excella.cli --no-timing
 
-Prints every agent and tool step, asks for approval when a tool interrupts
-(e.g. an occupied-cell overwrite), and prints per-turn latency.
-Type "exit" to quit.
+Shows the agent's answers, asks for approval when a tool interrupts (e.g.
+an occupied-cell overwrite), and prints the elapsed time of each turn.
+Type "/exit" to quit.
 
 This replaces the REPL that previously lived in tests/test_graph.py, so
 pytest never runs interactive input during collection.
 """
 
 import argparse
+import json
+import os
+import sys
 import uuid
 from time import perf_counter
-
-import os
 from importlib.metadata import PackageNotFoundError, version
 
 from dotenv import load_dotenv
@@ -24,16 +26,35 @@ from langchain_core.exceptions import ModelRateLimitError
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
+from excella import ui
 from excella.banner import BannerInfo, print_banner
 from excella.graph import DEFAULT_MODEL, get_graph
 from excella.instrumentation import TimingCallbackHandler
-from excella.tools.aggregations import column_letter
+from excella.ui import print_approval_request
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import WordCompleter
+from prompt_toolkit.styles import Style
 
 SLASH_COMMANDS = {
     "/exit": "Exit Excella",
+}
+
+PROMPT_STYLE = Style.from_dict({
+    "label": f"bold {ui.ACCENT}",
+    "completion-menu.completion": "bg:#1e1e1e #d0d0d0",
+    "completion-menu.completion.current": f"bg:{ui.ACCENT} #000000",
+    "completion-menu.meta.completion": "bg:#1e1e1e #808080",
+    "completion-menu.meta.completion.current": f"bg:{ui.ACCENT} #000000",
+})
+
+# Shown when an approved change could not be applied.
+NOT_APPLIED_REASONS = {
+    "chart_source_changed": "the chart's source data changed while approval was pending",
+    "chart_destination_changed": "the chart's destination changed while approval was pending",
+    "destination_changed": "the destination changed while approval was pending",
+    "cell_content_changed": "the cell changed while approval was pending",
+    "stale_plan": "the lookup source changed while approval was pending",
 }
 
 def banner_info() -> BannerInfo:
@@ -59,144 +80,156 @@ def banner_info() -> BannerInfo:
     )
 
 
-def _print_update(update: dict) -> None:
+def _messages(update: dict):
+    for node_output in update.values():
+        if isinstance(node_output, dict):
+            yield from node_output.get("messages", [])
+
+
+def _print_diagnostics(update: dict) -> None:
+    """--debug: node names, tool calls with arguments, and tool results."""
+
     for node_name, node_output in update.items():
-        print(f"\n=== NODE: {node_name} ===")
+        ui.print_diagnostic(f"\n=== NODE: {node_name} ===", heading=True)
 
         if not isinstance(node_output, dict):
             continue
 
         for message in node_output.get("messages", []):
-            if message.type == "ai":
-                if message.tool_calls:
-                    print("TOOL CALLS:")
-                    for call in message.tool_calls:
-                        print(f"  Tool: {call['name']}")
-                        print(f"  Arguments: {call['args']}")
-                else:
-                    print("AI RESPONSE:")
-                    print(message.text)
+            if message.type == "ai" and message.tool_calls:
+                ui.print_diagnostic("TOOL CALLS:")
+
+                for call in message.tool_calls:
+                    ui.print_diagnostic(f"  Tool: {call['name']}")
+                    ui.print_diagnostic(f"  Arguments: {call['args']}")
 
             elif message.type == "tool":
-                print("TOOL RESULT:")
-                print(message.content)
+                ui.print_diagnostic("TOOL RESULT:")
+                ui.print_diagnostic(str(message.content))
 
 
-def print_approval_request(request: dict) -> None:
-    """Display the proposed Excel modification."""
+def _tool_warnings(content: object, *, approved: bool) -> list[str]:
+    """Safety-relevant facts in a tool result that must not be hidden."""
 
-    print("\n=== APPROVAL REQUEST ===")
+    try:
+        result = json.loads(str(content))
+        status = result.get("status")
+    except (ValueError, AttributeError):
+        return []
 
-    if request.get("type") == "chart_creation_approval":
-        print("Operation: Create native Excel chart")
-        print(f"Workbook: {request['workbook_id']}")
-        print(f"Source: {request['source_sheet']}")
-        print(f"Destination: {request['destination_sheet']}")
-        print(f"Placement: {request['address']}")
-        print(f"Type: {request['chart_type']}")
-        print(f"Title: {request['chart_title']}")
+    warnings = []
 
-        start = request["start_row"]
-        end = request["end_row"]
+    if approved and status in ("error", "cancelled"):
+        reason = str(result.get("reason", status))
+        explanation = NOT_APPLIED_REASONS.get(reason, reason.replace("_", " "))
+        warnings.append(f"The approved change was not applied: {explanation}.")
 
-        category = column_letter(request["category_column"])
-
-        print(
-            f"\nCategories: {request['category']} "
-            f"({category}{start}:{category}{end}, "
-            f"{request['point_count']} rows)"
-        )
-        print(f"  First: {request['first_category']}")
-        print(f"  Last:  {request['last_category']}")
-        print(
-            "  Every row in this range is charted as-is. Check that "
-            "the first and last rows are data, not headers or totals."
+    if result.get("workbook_may_be_modified"):
+        warnings.append(
+            "The workbook may have been partly modified. Check it before retrying."
         )
 
-        print("\nSeries:")
-
-        for header, index in zip(
-            request["series"],
-            request["series_columns"],
-        ):
-            column = column_letter(index)
-
-            print(f"  {header} ({column}{start}:{column}{end})")
-
-        if request["will_create_sheet"]:
-            print("\nA new worksheet will be created.")
-            print("The worksheet may remain if chart creation fails.")
-
-        print("\nExisting cell values will not be overwritten.")
-        print("The chart will remain linked to its source data.")
-
-        return
-
-    if request.get("type") != "column_range_fill_approval":
-        print(request)
-        return
-
-    print("Operation: Append formula columns")
-    print(f"Workbook:  {request['workbook_id']}")
-    print(f"Worksheet: {request['sheet_name']}")
-    print(f"Range:     {request['address']}")
-    print(f"Cells:     {request['cell_count']}")
-    print("Overwrite: No")
-
-    print("\nProposed columns:")
-
-    for header, formula in zip(
-        request["headers"],
-        request["formulas"],
-    ):
-        print(f"  {header}")
-        print(f"    {formula}")
-
-    print("\nExisting cells will not be overwritten.")
-    print("New data cells will use General number formatting.")
-    print("New headers inherit adjacent formatting using the clipboard.")
-    print("New columns will be auto-fitted.")
+    return warnings
 
 
-def run_turn(graph, graph_input, config, timing: TimingCallbackHandler | None) -> None:
+def run_turn(
+    graph,
+    graph_input,
+    config,
+    timing: TimingCallbackHandler | None,
+    *,
+    debug: bool = False,
+) -> None:
     """Run one user turn, including any approval round trips."""
 
     started = perf_counter()
+    waiting = 0.0  # time spent at approval prompts
+    approved = False  # the pending tool result follows an approval
+
+    # Debug output streams continuously, so no spinner is drawn over it.
+    activity = ui.Activity(enabled=not debug)
+    callbacks = [*config.get("callbacks", []), activity]
 
     if timing is not None:
         timing.reset()
-        config = {**config, "callbacks": [timing]}
+        callbacks.append(timing)
+
+    config = {**config, "callbacks": callbacks}
 
     while True:
         pending_interrupt = None
 
-        for update in graph.stream(graph_input, config=config, stream_mode="updates"):
-            if "__interrupt__" in update:
-                pending_interrupt = update["__interrupt__"][0]
-                break
+        with activity.running():
+            for update in graph.stream(graph_input, config=config, stream_mode="updates"):
+                if "__interrupt__" in update:
+                    pending_interrupt = update["__interrupt__"][0]
+                    break
 
-            _print_update(update)
+                if debug:
+                    _print_diagnostics(update)
+
+                for message in _messages(update):
+                    if message.type == "tool":
+                        warnings = _tool_warnings(message.content, approved=approved)
+                        approved = False
+
+                        if warnings:
+                            activity.stop()
+
+                            for warning in warnings:
+                                ui.print_warning(warning)
+
+                            activity.start()
+
+                    elif message.type == "ai" and not message.tool_calls:
+                        activity.stop()
+                        ui.print_response(message.text)
 
         if pending_interrupt is None:
             break
 
         print_approval_request(pending_interrupt.value)
 
-        approved = input("Approve? (y/n): ").strip().lower() == "y"
+        asked = perf_counter()
+
+        try:
+            approved = input("Approve? (y/n): ").strip().lower() == "y"
+        except EOFError:
+            # Windows can report Ctrl+C at a prompt as end-of-input.
+            raise KeyboardInterrupt from None
+
+        waiting += perf_counter() - asked
+        activity.resume(approved)
         graph_input = Command(resume=approved)
 
-    if timing is not None:
-        print("\n" + timing.format_summary(perf_counter() - started))
+    if timing is None:
+        return
+
+    elapsed = perf_counter() - started
+
+    if debug:
+        ui.print_diagnostic("\n" + timing.format_summary(elapsed))
+    else:
+        ui.print_elapsed(elapsed - waiting)
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Excella interactive runner")
+    parser.add_argument(
+        "--debug", action="store_true",
+        help="show graph steps, tool calls, results and detailed timing",
+    )
     parser.add_argument("--no-timing", action="store_true", help="hide latency output")
     parser.add_argument("--thread-id", default=None, help="conversation thread id")
     parser.add_argument("--no-banner", action="store_true", help="skip the startup banner")
     args = parser.parse_args(argv)
 
     load_dotenv()
+    ui.configure_logging(args.debug)
+
+    # Never crash on a character the console's encoding cannot show.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
 
     if not args.no_banner:
         print_banner(banner_info())
@@ -213,11 +246,13 @@ def main(argv: list[str] | None = None) -> None:
             sentence=True,
         ),
         complete_while_typing=True,
+        style=PROMPT_STYLE,
     )
 
     while True:
         try:
-            user_input = session.prompt("\nYou: ").strip()
+            ui.console.print()
+            user_input = session.prompt([("class:label", "Me: ")]).strip()
         except (EOFError, KeyboardInterrupt):
             break
 
@@ -228,24 +263,32 @@ def main(argv: list[str] | None = None) -> None:
             continue
 
         try:
-            run_turn(graph, {"messages": [HumanMessage(content=user_input)]}, config, timing)
+            run_turn(
+                graph,
+                {"messages": [HumanMessage(content=user_input)]},
+                config,
+                timing,
+                debug=args.debug,
+            )
 
         except GraphRecursionError:
             # The agent's own step budget should prevent this; kept as a
             # safety net so the session survives.
-            print("\n[error] The request exceeded the graph step limit.")
+            ui.print_error("The request exceeded the graph step limit.")
 
         except KeyboardInterrupt:
-            print("\n[interrupted]")
+            ui.print_warning("Interrupted.")
 
         except ModelRateLimitError:
-            print("\n[error] API rate limit or quota exceeded.")
-            print("Try again later or check your API quota.")
-            print("If this request involved Excel changes, "
-                "check the workbook before retrying.")
+            ui.print_error(
+                "API rate limit or quota exceeded.",
+                "Try again later or check your API quota.",
+                "If this request involved Excel changes, "
+                "check the workbook before retrying.",
+            )
 
         except Exception as exc:  # noqa: BLE001 - keep the REPL alive
-            print(f"\n[error] {type(exc).__name__}: {exc}")
+            ui.print_error(f"{type(exc).__name__}: {exc}")
 
 
 if __name__ == "__main__":
