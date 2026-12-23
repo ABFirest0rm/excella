@@ -339,3 +339,15 @@ def test_approval_rules_fall_back_to_ascii(monkeypatch):
     assert "?" not in output
     assert "-" * 80 in output
     assert "detail:" in output
+
+
+def test_cli_states_a_rejection_itself(monkeypatch, screen):
+    run(monkeypatch, CALLS, ["y", "n"], final="Something vague.")
+
+    assert screen.getvalue().count(cli.DECLINED_NOTICE) == 1
+
+
+def test_no_rejection_notice_when_approved(monkeypatch, screen):
+    run(monkeypatch, CALLS, ["y", "y"])
+
+    assert "You declined" not in screen.getvalue()

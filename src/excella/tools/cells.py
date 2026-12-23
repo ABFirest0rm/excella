@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from datetime import date, datetime
 
 import xlwings as xw
@@ -10,6 +11,17 @@ from langgraph.func import task
 logger = logging.getLogger(__name__)
 
 MAX_WRITE_CELLS = 10_000
+
+# Sent with cancelled results so the user's decision is never confused with
+# stale data or a failure.
+DECLINED_MESSAGE = (
+    "The user declined this operation. No changes were made. "
+    "Do not retry or replan it."
+)
+CHANGED_MESSAGE = (
+    "The workbook changed while approval was pending, so nothing was "
+    "changed. The user did not decline."
+)
 
 def get_data_type(value):
     """Classify a value returned by Excel."""
@@ -42,7 +54,13 @@ def inspect_cell(
     sheet = workbook.sheets[sheet_name]
     cell = sheet.range(cell_address)
 
+    # Only allow a single-cell destination.
+    if cell.shape != (1, 1):
+        return {"single_cell": False}
+
     return {
+        "single_cell": True,
+        "address": cell.address.replace("$", ""),
         "existing_value": cell.value,
         "existing_formula": cell.formula,
     }
@@ -201,11 +219,17 @@ def fill_column_range(
     key_column_index: int,
     headers: list[str],
     formulas: list[str],
+    revalidate: Callable[[], dict | None] | None = None,
+    sources: dict | None = None,
 ) -> dict:
     """Append headers and independent scalar formula columns.
 
     Each formula is the A1-style seed formula for row 2.
     Requires one approval for the complete rectangle.
+
+    ``revalidate`` rechecks the caller's live inputs. It runs only after the
+    user approves and returns an error result if they changed.
+    ``sources`` names the columns being read, for the approval preview.
     """
 
     if not formulas:
@@ -264,13 +288,23 @@ def fill_column_range(
             "headers": headers,
             "formulas": formulas,
             "will_overwrite": False,
+            "sources": sources,
         })
 
         if decision is not True:
             return {
                 "status": "cancelled",
                 "reason": "write_rejected",
+                "message": DECLINED_MESSAGE,
             }
+
+        # Approved: recheck the live source before touching anything.
+        if revalidate is not None:
+            problem = revalidate()
+
+            if problem is not None:
+                # The caller's own message, if any, takes precedence.
+                return {"message": CHANGED_MESSAGE, **problem}
 
         # 3. Resolve the original destination.
         pid, workbook_name = workbook_id.split(":", 1)
@@ -295,6 +329,7 @@ def fill_column_range(
             return {
                 "status": "cancelled",
                 "reason": "destination_changed",
+                "message": CHANGED_MESSAGE,
             }
 
         start_column = original["start_column"]
@@ -409,9 +444,10 @@ def write_cell(
     cell_address: str,
     value: str | int | float | bool,
 ) -> dict:
-    """Write a value or formula into an empty Excel cell.
+    """Write a value or formula into one Excel cell.
 
-    Refuses to overwrite an occupied cell.
+    An empty cell is written directly. Overwriting an occupied cell pauses
+    for the user's approval, which this tool requests itself.
 
     Args:
         workbook_id: Workbook ID from the Excel environment.
@@ -423,31 +459,25 @@ def write_cell(
         return {"status": "error", "reason": "empty_input"}
 
     try:
-        pid, workbook_name = workbook_id.split(":", 1)
+        # The tool body runs again when the user answers. Nothing live is
+        # read before that answer, so a rejection needs no workbook.
+        original = inspect_cell(
+            workbook_id,
+            sheet_name,
+            cell_address,
+        ).result()
 
-        app = xw.apps[int(pid)]
-        workbook = app.books[workbook_name]
-        sheet = workbook.sheets[sheet_name]
-        cell = sheet.range(cell_address)
-
-        # Only allow a single-cell destination.
-        if cell.shape != (1, 1):
+        if not original["single_cell"]:
             return {
                 "status": "error",
                 "reason": "invalid_cell_address",
             }
 
-        original = inspect_cell(
-             workbook_id,
-             sheet_name,
-             cell_address,
-             ).result()
-
+        address = original["address"]
         existing_value = original["existing_value"]
         existing_formula = original["existing_formula"]
 
         logger.debug("Original value: %r", existing_value)
-        logger.debug("Live value: %r", cell.value)
 
         # Determine the actual content stored in the cell.
         has_formula = (
@@ -463,15 +493,13 @@ def write_cell(
         if (
             value == existing_content
             and get_data_type(value) == get_data_type(existing_content)
-            and cell.value == existing_value
-            and cell.formula == existing_formula
         ):
             return {
                 "status": "unchanged",
                 "reason": "identical_content",
                 "workbook_id": workbook_id,
                 "sheet": sheet_name,
-                "address": cell.address.replace("$", ""),
+                "address": address,
                 "value": existing_value,
                 "formula": existing_formula if has_formula else None,
                 "data_type": get_data_type(existing_value),
@@ -487,7 +515,7 @@ def write_cell(
                 "type": "overwrite_approval",
                 "workbook_id": workbook_id,
                 "sheet_name": sheet_name,
-                "address": cell.address.replace("$", ""),
+                "address": address,
                 "existing_value": existing_value,
                 "existing_formula": existing_formula,
                 "proposed_value": value,
@@ -498,6 +526,7 @@ def write_cell(
                 return {
                     "status": "cancelled",
                     "reason": "overwrite_rejected",
+                    "message": DECLINED_MESSAGE,
                     }
 
         # TODO (post-V1):
@@ -505,6 +534,14 @@ def write_cell(
         # content matches the requested content, consider
         # returning "unchanged" instead of "cancelled".
         # Preserve formula/value distinctions and user rejection.
+
+        # Resolve the live cell only now that the write may go ahead.
+        pid, workbook_name = workbook_id.split(":", 1)
+
+        app = xw.apps[int(pid)]
+        workbook = app.books[workbook_name]
+        sheet = workbook.sheets[sheet_name]
+        cell = sheet.range(cell_address)
 
         # Verify that the cell has not changed since inspection.
         if (
@@ -514,6 +551,7 @@ def write_cell(
             return {
                 "status": "cancelled",
                 "reason": "cell_content_changed",
+                "message": CHANGED_MESSAGE,
                 }
 
         # Write the requested content.

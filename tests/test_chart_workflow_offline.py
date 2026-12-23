@@ -18,6 +18,7 @@ from langgraph.types import Command
 from pydantic import ValidationError
 
 from excella.cli import print_approval_request
+from excella.tools.cells import DECLINED_MESSAGE
 from excella.schemas import ChartPlan, CreateChartArgs
 from excella.tools import charts
 from excella.tools.charts import approval_request, create_chart
@@ -127,7 +128,10 @@ def test_anything_but_true_rejects(workbook, decision):
     state = graph.invoke(Command(resume=decision), config)
     result = tool_results(state)[-1]
 
-    assert result == {"status": "cancelled", "reason": "chart_creation_rejected"}
+    assert result == {
+        "status": "cancelled", "reason": "chart_creation_rejected",
+        "message": DECLINED_MESSAGE,
+    }
     assert workbook.charts == []
     assert workbook.execute_calls == 0
 

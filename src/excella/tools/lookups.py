@@ -2,9 +2,10 @@ import xlwings as xw
 from langchain_core.tools import tool
 
 from langgraph.errors import GraphInterrupt
+from langgraph.func import task
 
 from excella.tools.cells import fill_column_range
-from excella.tools.aggregations import validate_column_header
+from excella.tools.aggregations import column_letter, validate_column_header
 from excella.excel.references import (
     format_cell_reference,
     format_range_reference,
@@ -423,6 +424,210 @@ execute_lookup.handle_validation_error = (
     lambda exc: f"Invalid lookup arguments: {exc}"
 )
 
+# A header renamed after approval changes what a column means, so only the
+# user may say whether to go on. The graph enforces this flag.
+CONFIRM_MESSAGE = (
+    "A column header changed while approval was pending, so nothing was "
+    "changed. The user did not decline. Do not search, replan or retry until "
+    "the user confirms which column they mean."
+)
+
+
+def describe_header_change(result: dict) -> str:
+    """One sentence naming the old and current header of a mismatch result."""
+
+    actual = result.get("actual_header")
+    now = (
+        "is now empty"
+        if actual in (None, "")
+        else f'now reads "{actual}"'
+    )
+
+    return (
+        f"The header in {result['sheet_name']} column "
+        f"{column_letter(result['column_index'])} was "
+        f'"{result["expected_header"]}" and {now}.'
+    )
+
+
+def prepare_enrichment(request: dict) -> dict:
+    """Validate the live source and destination key and build the formulas.
+
+    Read-only. Returns {"status": "ready", "headers", "formulas", "sources"}
+    or an error result.
+    """
+
+    plan = LookupPlan.model_validate(request["plan"])
+    destination_workbook_id = request["destination_workbook_id"]
+    destination_sheet_name = request["destination_sheet_name"]
+    key_column_index = request["key_column_index"]
+    expected_key_header = request["expected_key_header"]
+    headers = request["headers"]
+    if_not_found = request["if_not_found"]
+    match_mode = request["match_mode"]
+    search_mode = request["search_mode"]
+
+    # 1. Revalidate the existing source plan.
+    current_plan = plan_lookup.invoke({
+        "workbook_id": plan.workbook_id,
+        "sheet_name": plan.sheet_name,
+        "lookup_column_index": plan.lookup_column_index,
+        "expected_lookup_header": plan.expected_lookup_header,
+        "return_column_indices": plan.return_column_indices,
+        "expected_return_headers": plan.expected_return_headers,
+    })
+
+    if current_plan["status"] != "ready":
+        return current_plan
+
+    validated_plan = LookupPlan.model_validate(current_plan)
+
+    if (
+        plan.start_row != validated_plan.start_row
+        or plan.end_row != validated_plan.end_row
+        or plan.return_last_rows != validated_plan.return_last_rows
+    ):
+        return {
+            "status": "error",
+            "reason": "stale_plan",
+            "current_plan": current_plan,
+        }
+
+    # 2. Resolve the destination workbook and sheet.
+    pid, workbook_name = destination_workbook_id.split(":", 1)
+
+    app = xw.apps[int(pid)]
+    workbook = app.books[workbook_name]
+    sheet = workbook.sheets[destination_sheet_name]
+
+    # V1 enrichment supports same-workbook lookups.
+    if validated_plan.workbook_id != destination_workbook_id:
+        return {
+            "status": "error",
+            "reason": "cross_workbook_write_not_supported",
+        }
+
+    # 3. Validate the destination lookup key header.
+    actual_header = sheet.cells(1, key_column_index).value
+
+    if not validate_column_header(
+        actual_header,
+        expected_key_header,
+    ):
+        return {
+            "status": "error",
+            "reason": "destination_header_mismatch",
+            "sheet_name": sheet.name,
+            "column_index": key_column_index,
+            "expected_header": expected_key_header,
+            "actual_header": actual_header,
+        }
+
+    # 4. Determine output headers.
+    output_headers = (
+        validated_plan.expected_return_headers
+        if headers is None
+        else headers
+    )
+
+    return_columns = validated_plan.return_column_indices
+
+    if len(output_headers) != len(return_columns):
+        return {
+            "status": "error",
+            "reason": "header_count_mismatch",
+        }
+
+    # 5. Determine source sheet qualification.
+    qualifier_sheet = (
+        validated_plan.sheet_name
+        if validated_plan.sheet_name != sheet.name
+        else None
+    )
+
+    # Build a fully absolute single-column source range.
+    def source_range(column_index: int) -> str:
+        return format_range_reference(
+            validated_plan.start_row,
+            column_index,
+            validated_plan.end_row,
+            column_index,
+            start_absolute_row=True,
+            start_absolute_column=True,
+            end_absolute_row=True,
+            end_absolute_column=True,
+            sheet_name=qualifier_sheet,
+        )
+
+    lookup_array = source_range(
+        validated_plan.lookup_column_index
+    )
+
+    # 6. Build the relative destination key reference.
+    # For column A, this produces $A2.
+    lookup_argument = format_cell_reference(
+        2,
+        key_column_index,
+        absolute_column=True,
+    )
+
+    # 7. Generate one scalar XLOOKUP per return column.
+    formulas = []
+
+    for column_index in return_columns:
+        formula = build_xlookup_formula(
+            lookup_argument,
+            lookup_array,
+            source_range(column_index),
+            lookup_value_is_reference=True,
+            if_not_found=if_not_found,
+            match_mode=match_mode,
+            search_mode=search_mode,
+        )
+
+        formulas.append(formula)
+
+    def column(sheet_name: str, index: int, header: str) -> dict:
+        return {
+            "sheet_name": sheet_name,
+            "column": column_letter(index),
+            "header": header,
+        }
+
+    return {
+        "status": "ready",
+        "headers": output_headers,
+        "formulas": formulas,
+        # Shown in the approval, so a renamed column is recognisable.
+        "sources": {
+            "key": column(sheet.name, key_column_index, expected_key_header),
+            "match": column(
+                validated_plan.sheet_name,
+                validated_plan.lookup_column_index,
+                validated_plan.expected_lookup_header,
+            ),
+            "returns": [
+                column(validated_plan.sheet_name, index, header)
+                for index, header in zip(
+                    return_columns, validated_plan.expected_return_headers
+                )
+            ],
+        },
+    }
+
+
+@task
+def prepare_enrichment_task(request: dict) -> dict:
+    """``prepare_enrichment``, checkpointed like chart planning.
+
+    A tool body runs again from the top when the user answers. The saved
+    result means nothing live is read before the answer is known, so a
+    rejection can never be reported as stale data.
+    """
+
+    return prepare_enrichment(request)
+
+
 @tool(args_schema=AddLookupColumnsArgs)
 def add_lookup_columns(
     plan: LookupPlan,
@@ -447,131 +652,55 @@ def add_lookup_columns(
     """
 
     try:
-        # 1. Revalidate the existing source plan.
-        current_plan = plan_lookup.invoke({
-            "workbook_id": plan.workbook_id,
-            "sheet_name": plan.sheet_name,
-            "lookup_column_index": plan.lookup_column_index,
-            "expected_lookup_header": plan.expected_lookup_header,
-            "return_column_indices": plan.return_column_indices,
-            "expected_return_headers": plan.expected_return_headers,
-        })
+        request = {
+            "plan": plan.model_dump(),
+            "destination_workbook_id": destination_workbook_id,
+            "destination_sheet_name": destination_sheet_name,
+            "key_column_index": key_column_index,
+            "expected_key_header": expected_key_header,
+            "headers": headers,
+            "if_not_found": if_not_found,
+            "match_mode": match_mode,
+            "search_mode": search_mode,
+        }
 
-        if current_plan["status"] != "ready":
-            return current_plan
+        # 1. Plan once; the result is reused when the tool resumes.
+        planned = prepare_enrichment_task(request).result()
 
-        validated_plan = LookupPlan.model_validate(current_plan)
+        if planned["status"] != "ready":
+            return planned
 
-        if (
-            plan.start_row != validated_plan.start_row
-            or plan.end_row != validated_plan.end_row
-            or plan.return_last_rows != validated_plan.return_last_rows
-        ):
-            return {
-                "status": "error",
-                "reason": "stale_plan",
-                "current_plan": current_plan,
-            }
+        # 2. After approval, the same checks run again on live data.
+        def revalidate() -> dict | None:
+            current = prepare_enrichment(request)
 
-        # 2. Resolve the destination workbook and sheet.
-        pid, workbook_name = destination_workbook_id.split(":", 1)
+            if (
+                current["status"] == "header_mismatch"
+                or current.get("reason") == "destination_header_mismatch"
+            ):
+                return {
+                    **current,
+                    "needs_user_confirmation": True,
+                    "message": CONFIRM_MESSAGE,
+                }
 
-        app = xw.apps[int(pid)]
-        workbook = app.books[workbook_name]
-        sheet = workbook.sheets[destination_sheet_name]
+            if current["status"] != "ready":
+                return current
 
-        # V1 enrichment supports same-workbook lookups.
-        if validated_plan.workbook_id != destination_workbook_id:
-            return {
-                "status": "error",
-                "reason": "cross_workbook_write_not_supported",
-            }
+            if current != planned:
+                return {"status": "error", "reason": "stale_plan"}
 
-        # 3. Validate the destination lookup key header.
-        actual_header = sheet.cells(1, key_column_index).value
+            return None
 
-        if not validate_column_header(
-            actual_header,
-            expected_key_header,
-        ):
-            return {
-                "status": "error",
-                "reason": "destination_header_mismatch",
-                "expected_header": expected_key_header,
-                "actual_header": actual_header,
-            }
-
-        # 4. Determine output headers.
-        output_headers = (
-            validated_plan.expected_return_headers
-            if headers is None
-            else headers
-        )
-
-        return_columns = validated_plan.return_column_indices
-
-        if len(output_headers) != len(return_columns):
-            return {
-                "status": "error",
-                "reason": "header_count_mismatch",
-            }
-
-        # 5. Determine source sheet qualification.
-        qualifier_sheet = (
-            validated_plan.sheet_name
-            if validated_plan.sheet_name != sheet.name
-            else None
-        )
-
-        # Build a fully absolute single-column source range.
-        def source_range(column_index: int) -> str:
-            return format_range_reference(
-                validated_plan.start_row,
-                column_index,
-                validated_plan.end_row,
-                column_index,
-                start_absolute_row=True,
-                start_absolute_column=True,
-                end_absolute_row=True,
-                end_absolute_column=True,
-                sheet_name=qualifier_sheet,
-            )
-
-        lookup_array = source_range(
-            validated_plan.lookup_column_index
-        )
-
-        # 6. Build the relative destination key reference.
-        # For column A, this produces $A2.
-        lookup_argument = format_cell_reference(
-            2,
-            key_column_index,
-            absolute_column=True,
-        )
-
-        # 7. Generate one scalar XLOOKUP per return column.
-        formulas = []
-
-        for column_index in return_columns:
-            formula = build_xlookup_formula(
-                lookup_argument,
-                lookup_array,
-                source_range(column_index),
-                lookup_value_is_reference=True,
-                if_not_found=if_not_found,
-                match_mode=match_mode,
-                search_mode=search_mode,
-            )
-
-            formulas.append(formula)
-
-        # 8. Delegate placement, approval and writing.
+        # 3. Delegate placement, approval and writing.
         return fill_column_range(
             workbook_id=destination_workbook_id,
             sheet_name=destination_sheet_name,
             key_column_index=key_column_index,
-            headers=output_headers,
-            formulas=formulas,
+            headers=planned["headers"],
+            formulas=planned["formulas"],
+            revalidate=revalidate,
+            sources=planned["sources"],
         )
 
     except GraphInterrupt:

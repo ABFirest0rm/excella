@@ -17,6 +17,7 @@ approves.
 import math
 from datetime import datetime, time
 
+from excella.tools.cells import CHANGED_MESSAGE, DECLINED_MESSAGE
 from excella.schemas import (
     ChartPlan,
     CreateChartArgs,
@@ -718,6 +719,7 @@ def execute_chart_plan(plan: ChartPlan) -> dict:
             return {
                 "status": "cancelled",
                 "reason": "chart_source_changed",
+                "message": CHANGED_MESSAGE,
             }
 
         # Revalidate only the approved destination.
@@ -733,6 +735,7 @@ def execute_chart_plan(plan: ChartPlan) -> dict:
                 return {
                     "status": "cancelled",
                     "reason": "chart_destination_changed",
+                    "message": CHANGED_MESSAGE,
                 }
 
         else:
@@ -740,6 +743,7 @@ def execute_chart_plan(plan: ChartPlan) -> dict:
                 return {
                     "status": "cancelled",
                     "reason": "protected_workbook_structure",
+                    "message": CHANGED_MESSAGE,
                 }
 
             try:
@@ -751,6 +755,7 @@ def execute_chart_plan(plan: ChartPlan) -> dict:
                 return {
                     "status": "cancelled",
                     "reason": "chart_destination_changed",
+                    "message": CHANGED_MESSAGE,
                 }
 
         write_attempted = True
@@ -854,6 +859,7 @@ def create_chart(
             return {
                 "status": "cancelled",
                 "reason": "chart_creation_rejected",
+                "message": DECLINED_MESSAGE,
             }
 
         # 3. Revalidate against the live workbook and create.

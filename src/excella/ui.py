@@ -134,6 +134,10 @@ def print_elapsed(seconds: float) -> None:
     console.print(Text(f"  {seconds:.1f}s", style="muted"))
 
 
+def print_notice(message: str) -> None:
+    console.print(Text(f"  {clean(message)}", style="muted"))
+
+
 def print_warning(message: str) -> None:
     console.print()
     console.print(Text(f"! {clean(message)}", style="warning"))
@@ -292,6 +296,22 @@ def _column_fill_details(request: dict) -> None:
     _field("Range", request["address"])
     _field("Cells", request["cell_count"])
     _field("Overwrite", "No")
+
+    sources = request.get("sources")
+
+    if sources:
+        def described(column: dict) -> str:
+            return (
+                f'{column["header"]} '
+                f'({column["sheet_name"]}, column {column["column"]})'
+            )
+
+        _line()
+        _field("Key column", described(sources["key"]))
+        _field("Matched to", described(sources["match"]))
+
+        for column in sources["returns"]:
+            _field("Returns", described(column))
 
     _line()
     _line("Proposed columns:", style="heading")

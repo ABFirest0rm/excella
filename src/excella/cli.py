@@ -31,6 +31,7 @@ from excella.banner import BannerInfo, print_banner
 from excella.graph import DEFAULT_MODEL, get_graph, start_rate_limiter_clock
 from excella.instrumentation import TimingCallbackHandler
 from excella.ui import print_approval_request
+from excella.tools.lookups import describe_header_change
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import WordCompleter
@@ -55,7 +56,10 @@ NOT_APPLIED_REASONS = {
     "destination_changed": "the destination changed while approval was pending",
     "cell_content_changed": "the cell changed while approval was pending",
     "stale_plan": "the lookup source changed while approval was pending",
+    "destination_header_mismatch": "the key column changed while approval was pending",
 }
+
+DECLINED_NOTICE = "You declined. Excella made no changes for this operation."
 
 def banner_info() -> BannerInfo:
     """Collect the real session details shown in the startup banner."""
@@ -65,11 +69,19 @@ def banner_info() -> BannerInfo:
     except PackageNotFoundError:
         package_version = "dev"
 
+    excel_open: bool | None = None
+
     try:
-        from excella.excel.environment import get_excel_environment
+        from excella.excel.environment import (
+            get_excel_environment,
+            has_visible_excel_window,
+        )
 
         workbook_count: int | None = len(get_excel_environment().workbooks)
-    except Exception:  # noqa: BLE001 - Excel not running or not installed
+
+        if workbook_count == 0:
+            excel_open = has_visible_excel_window()
+    except Exception:  # noqa: BLE001 - the query itself failed
         workbook_count = None
 
     return BannerInfo(
@@ -77,6 +89,7 @@ def banner_info() -> BannerInfo:
         model=os.getenv("EXCELLA_MODEL", DEFAULT_MODEL),
         thinking_level=os.getenv("EXCELLA_THINKING_LEVEL") or None,
         workbook_count=workbook_count,
+        excel_open=excel_open,
     )
 
 
@@ -119,7 +132,13 @@ def _tool_warnings(content: object, *, approved: bool) -> list[str]:
 
     warnings = []
 
-    if approved and status in ("error", "cancelled"):
+    if approved and result.get("needs_user_confirmation"):
+        warnings.append(
+            "The approved change was not applied. "
+            + describe_header_change(result)
+        )
+
+    elif approved and status in ("error", "cancelled"):
         reason = str(result.get("reason", status))
         explanation = NOT_APPLIED_REASONS.get(reason, reason.replace("_", " "))
         warnings.append(f"The approved change was not applied: {explanation}.")
@@ -199,6 +218,11 @@ def run_turn(
             raise KeyboardInterrupt from None
 
         waiting += perf_counter() - asked
+
+        # Said by the CLI itself, so it does not depend on the model.
+        if not approved:
+            ui.print_notice(DECLINED_NOTICE)
+
         activity.resume(approved)
         graph_input = Command(resume=approved)
 

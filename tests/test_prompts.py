@@ -63,3 +63,14 @@ def test_prompt_describes_single_chart_tool():
     # The model no longer plans charts or passes plans back.
     assert "plan_chart" not in BASE_PROMPT
     assert "complete ready plan to create_chart" not in BASE_PROMPT
+
+
+def test_prompt_uses_other_locations_without_searching_again():
+    assert "use them directly rather than searching" in BASE_PROMPT
+    assert "When the user names a worksheet, always pass it as sheet_name" in BASE_PROMPT
+    assert "rules below for ambiguous matches apply to\n  them too" in BASE_PROMPT
+
+
+def test_prompt_separates_rejection_from_changed_data():
+    assert "CANCELLATIONS:" in BASE_PROMPT
+    assert "the user did not decline" in BASE_PROMPT

@@ -11,7 +11,7 @@ import itertools
 import pytest
 from langgraph.types import Command
 
-from excella.tools.cells import write_cell
+from excella.tools.cells import CHANGED_MESSAGE, DECLINED_MESSAGE, write_cell
 from fakes import last_tool_result, run_tool_in_agent_graph
 
 
@@ -81,7 +81,9 @@ def test_rejected_overwrite_leaves_cell_unchanged(occupied):
 
     state = graph.invoke(Command(resume=False), config)
 
-    assert last_tool_result(state) == {"status": "cancelled", "reason": "overwrite_rejected"}
+    assert last_tool_result(state) == {
+        "status": "cancelled", "reason": "overwrite_rejected", "message": DECLINED_MESSAGE,
+    }
     assert sheet.range("E14").formula == "=SUM(E2:E13)"
 
 
@@ -94,7 +96,9 @@ def test_stale_approval_is_cancelled(occupied):
 
     state = graph.invoke(Command(resume=True), config)
 
-    assert last_tool_result(state) == {"status": "cancelled", "reason": "cell_content_changed"}
+    assert last_tool_result(state) == {
+        "status": "cancelled", "reason": "cell_content_changed", "message": CHANGED_MESSAGE,
+    }
     assert sheet.range("E14").value == 5  # the user's edit survives
 
 
@@ -106,3 +110,42 @@ def test_conversation_continues_after_rejection(occupied):
 
     assert state["messages"][-1].content == "done"
     assert "__interrupt__" not in state
+
+
+def close_book(sheet):
+    sheet.book.close()
+
+
+def delete_sheet(sheet):
+    sheet.book.sheets.add("Spare")
+    sheet.delete()
+
+
+def change_cell(sheet):
+    sheet.range("E14").value = 1
+
+
+@pytest.mark.parametrize("disturb", [close_book, delete_sheet, change_cell])
+def test_rejection_is_clear_whatever_happened_to_the_workbook(occupied, disturb):
+    sheet, workbook_id = occupied
+    graph, config, _ = start_overwrite(workbook_id)
+
+    disturb(sheet)
+    state = graph.invoke(Command(resume=False), config)
+
+    assert last_tool_result(state) == {
+        "status": "cancelled", "reason": "overwrite_rejected",
+        "message": DECLINED_MESSAGE,
+    }
+
+
+@pytest.mark.parametrize("disturb", [close_book, delete_sheet])
+def test_approval_after_the_target_disappeared_is_an_error(occupied, disturb):
+    sheet, workbook_id = occupied
+    graph, config, _ = start_overwrite(workbook_id)
+
+    disturb(sheet)
+    state = graph.invoke(Command(resume=True), config)
+
+    result = last_tool_result(state)
+    assert (result["status"], result["reason"]) == ("error", "excel_operation_failed")

@@ -53,3 +53,28 @@ def get_excel_environment() -> ExcelEnvironment:
         workbooks=workbooks,
         active_workbook_id=active_workbook_id,
     )
+
+
+def has_visible_excel_window() -> bool:
+    """True if an Excel window is on screen, even with no workbook open.
+
+    xlwings only lists instances that have a workbook window, and reports
+    nothing (no error) both when Excel is closed and when it is open and
+    empty. Excel's top-level window (class XLMAIN) tells them apart. Hidden
+    background instances are ignored.
+    """
+
+    import win32gui
+
+    found: list[int] = []
+
+    def collect(window: int, _: object) -> None:
+        if (
+            win32gui.GetClassName(window) == "XLMAIN"
+            and win32gui.IsWindowVisible(window)
+        ):
+            found.append(window)
+
+    win32gui.EnumWindows(collect, None)
+
+    return bool(found)

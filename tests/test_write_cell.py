@@ -14,7 +14,7 @@ import pytest
 from langgraph.types import Command
 
 import excella.tools.cells as cells
-from excella.tools.cells import write_cell
+from excella.tools.cells import CHANGED_MESSAGE, DECLINED_MESSAGE, write_cell
 from fakes import (
     FakeApp,
     FakeBook,
@@ -113,8 +113,46 @@ def test_change_during_approval_cancels_write(fake_sheet):
     state = graph.invoke(Command(resume=True), config)
 
     result = last_tool_result(state)
-    assert result == {"status": "cancelled", "reason": "cell_content_changed"}
+    assert result == {
+        "status": "cancelled", "reason": "cell_content_changed", "message": CHANGED_MESSAGE,
+    }
     assert fake_sheet.values[(2, 2)] == 70000
+
+
+@pytest.mark.parametrize("decision", [False, "y"])
+def test_rejection_needs_no_live_excel(fake_sheet, monkeypatch, decision):
+    graph, config, _ = run_tool_in_agent_graph(
+        write_cell, write_args("1:B.xlsx", "B2", 99), thread_id=thread()
+    )
+
+    monkeypatch.setattr(cells, "xw", None)  # any live access would fail
+    state = graph.invoke(Command(resume=decision), config)
+
+    assert last_tool_result(state) == {
+        "status": "cancelled", "reason": "overwrite_rejected",
+        "message": DECLINED_MESSAGE,
+    }
+
+
+def test_approval_still_needs_the_live_workbook(fake_sheet, monkeypatch):
+    graph, config, _ = run_tool_in_agent_graph(
+        write_cell, write_args("1:B.xlsx", "B2", 99), thread_id=thread()
+    )
+
+    monkeypatch.setattr(cells, "xw", FakeXlwings([]))
+    state = graph.invoke(Command(resume=True), config)
+
+    result = last_tool_result(state)
+    assert (result["status"], result["reason"]) == ("error", "excel_operation_failed")
+    assert fake_sheet.writes == []
+
+
+def test_missing_worksheet_is_reported_not_raised(fake_sheet):
+    _, _, state = run_tool_in_agent_graph(
+        write_cell, write_args("1:B.xlsx", "B2", 99, sheet="Nope"), thread_id=thread()
+    )
+
+    assert last_tool_result(state)["reason"] == "excel_operation_failed"
 
 
 # -- live Excel ---------------------------------------------------------------------

@@ -54,7 +54,8 @@ class BannerInfo:
     version: str
     model: str
     thinking_level: str | None  # None means the model's own default
-    workbook_count: int | None  # None means Excel was not detected
+    workbook_count: int | None  # None means Excel could not be queried
+    excel_open: bool | None = None  # visible window; only used when there are no workbooks
 
 
 def logo_lines(*, unicode: bool = True, gaps: bool = False) -> list[str]:
@@ -86,7 +87,9 @@ def info_lines(info: BannerInfo) -> list[str]:
     thinking = info.thinking_level or "model default"
 
     if info.workbook_count is None:
-        workbooks = "Excel not detected"
+        workbooks = "Excel status unknown"
+    elif info.workbook_count == 0 and info.excel_open is not None:
+        workbooks = "Excel open, no workbook" if info.excel_open else "no visible Excel window"
     elif info.workbook_count == 1:
         workbooks = "1 workbook open"
     else:

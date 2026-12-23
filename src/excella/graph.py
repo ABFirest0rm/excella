@@ -18,6 +18,7 @@ Configuration (environment variables, all optional):
     EXCELLA_RECURSION_LIMIT  graph steps per user turn (default 30)
 """
 
+import json
 import logging
 import os
 from collections.abc import Callable, Sequence
@@ -37,7 +38,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from excella.excel.environment import get_excel_environment
-from excella.prompts import build_system_prompt
+from excella.prompts import CONFIRM_COLUMN_INSTRUCTION, build_system_prompt
 from excella.schemas import ExcelEnvironment
 from excella.state import AgentState
 from excella.tools.aggregations import plan_column_aggregation
@@ -48,6 +49,7 @@ from excella.tools.lookups import (
     execute_lookup,
     plan_lookup,
     add_lookup_columns,
+    describe_header_change,
 )
 from excella.tools.charts import create_chart
 
@@ -69,6 +71,12 @@ STEP_LIMIT_MESSAGE = (
     "could finish. The results gathered so far are above. Please narrow "
     "the request or ask me to continue."
 )
+
+SKIPPED_RESULT = {
+    "status": "cancelled",
+    "reason": "skipped_until_user_confirms",
+    "message": "Not run: the user must first confirm a changed column.",
+}
 
 TOOLS: list[BaseTool] = [
     search_columns,
@@ -168,8 +176,31 @@ def build_llm() -> BaseChatModel:
     )
 
 
+def awaiting_confirmation(messages: Sequence[AnyMessage]) -> dict | None:
+    """The result, if any, that stops this response until the user answers.
+
+    Looks only at the tool results of the latest AIMessage, so the next user
+    turn starts with tools again.
+    """
+
+    for message in reversed(messages):
+        if not isinstance(message, ToolMessage):
+            return None
+
+        try:
+            result = json.loads(str(message.content))
+        except ValueError:
+            continue
+
+        if isinstance(result, dict) and result.get("needs_user_confirmation"):
+            return result
+
+    return None
+
+
 def make_agent_node(
     model: Any,
+    reply_model: Any,
     environment_provider: Callable[[], ExcelEnvironment],
 ) -> Callable[..., dict[str, Any]]:
     """Create the node that asks the model what to do next."""
@@ -180,10 +211,28 @@ def make_agent_node(
         environment = environment_provider()
         system_prompt = build_system_prompt(environment)
 
+        mismatch = awaiting_confirmation(state["messages"])
+
+        if mismatch is not None:
+            system_prompt += CONFIRM_COLUMN_INSTRUCTION
+
         messages = [
             SystemMessage(content=system_prompt),
             *state["messages"],
         ]
+
+        if mismatch is not None:
+            # No tools are bound, so this reply cannot act. Should the model
+            # still request one, or say nothing, the question is asked here.
+            response = reply_model.invoke(messages)
+
+            if getattr(response, "tool_calls", None) or not response.text.strip():
+                response = AIMessage(content=(
+                    f"{describe_header_change(mismatch)} Nothing was changed. "
+                    "Is that the column you want me to use?"
+                ))
+
+            return {"messages": [response]}
 
         response = model.invoke(messages)
 
@@ -250,6 +299,15 @@ def make_tools_node(tool_node: ToolNode) -> Callable[..., Any]:
         """Run the first tool call that has no result yet."""
 
         call = pending_tool_calls(state["messages"])[0]
+
+        # Later calls of the same message must not act or ask for approval.
+        if awaiting_confirmation(state["messages"]) is not None:
+            return {"messages": [ToolMessage(
+                content=json.dumps(SKIPPED_RESULT),
+                name=call["name"],
+                tool_call_id=call["id"],
+            )]}
+
         single_call = AIMessage(content="", tool_calls=[call])
 
         return tool_node.invoke({"messages": [single_call]}, config)
@@ -280,7 +338,9 @@ def build_graph(
 
     builder.add_node(
         "agent",
-        make_agent_node(chat_model.bind_tools(tool_list), environment_provider),
+        make_agent_node(
+            chat_model.bind_tools(tool_list), chat_model, environment_provider
+        ),
     )
     builder.add_node("tools", make_tools_node(ToolNode(tool_list)))
 

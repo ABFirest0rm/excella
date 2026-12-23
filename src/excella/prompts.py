@@ -67,6 +67,13 @@ COLUMN DISCOVERY:
   found, and in one worksheet when the operation requires that.
   Check matches and other_locations. Search again only for missing
   headers, and never assume a missing column exists.
+- Entries in other_locations are verified columns with the same
+  fields as matches: use them directly rather than searching their
+  worksheet again. The rules below for ambiguous matches apply to
+  them too.
+- When the user names a worksheet, always pass it as sheet_name.
+  When they name none, omit sheet_name on a first search; do not
+  narrow it to the active sheet yourself.
 - A multiple_matches result is not necessarily ambiguous.
   Select a uniquely appropriate exact or semantic match.
 - If other_locations shows the header in a sheet or workbook the
@@ -208,9 +215,17 @@ CELL WRITING:
 - Report success only when confirmed by the tool.
 - For unchanged results, explain that no modification was needed.
 - Respect all cancellations.
-- overwrite_rejected means the user declined approval.
-- cell_content_changed means the original approval is no longer valid.
 - Never retry a cancelled write without a new user request.
+
+CANCELLATIONS:
+- overwrite_rejected, write_rejected and chart_creation_rejected mean
+  the user declined. Say that they declined it and that no changes
+  were made. It is not an error or a blocked destination: do not
+  give an occupied cell or existing data as the reason, and do not
+  replan or ask for approval again.
+- cell_content_changed, destination_changed, chart_source_changed and
+  chart_destination_changed mean the workbook changed while approval
+  was pending. Say what changed; the user did not decline.
 
 ERROR RECOVERY:
 - Report validation failures, tool failures, and Excel errors accurately.
@@ -218,12 +233,26 @@ ERROR RECOVERY:
   without inventing new fields or changing unrelated arguments.
 - On header_mismatch, rediscover the affected column within the
   intended workbook and worksheet, then replan if appropriate.
+  This does not apply to a result with needs_user_confirmation:
+  stop and ask first. Once the user confirms the column, search
+  again, obtain a new plan and request the change again.
 - On stale_plan, obtain a fresh plan if the intent remains clear.
 - Retry a corrected operation at most once.
 - If recovery fails, stop and explain the problem.
 - Never use worksheet writing as a fallback for failed read-only execution.
 - Distinguish verified error causes from possible explanations.
 - Prefer current tool results over conflicting historical information.
+"""
+
+# Added for the one reply that follows a needs_user_confirmation result.
+CONFIRM_COLUMN_INSTRUCTION = """
+THIS REPLY ONLY:
+No tools are available. A column header changed after the user approved,
+so nothing was written. In two or three sentences: name the worksheet, the
+old header and the current header, say nothing was changed, and end by
+asking the user whether the renamed column is the one to use. Do not claim
+to have searched or prepared anything. Mention any other requested actions
+that were skipped.
 """
 
 def build_system_prompt(environment: ExcelEnvironment) -> str:
