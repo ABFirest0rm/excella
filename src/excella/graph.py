@@ -18,6 +18,7 @@ Configuration (environment variables, all optional):
     EXCELLA_RECURSION_LIMIT  graph steps per user turn (default 30)
 """
 
+import logging
 import os
 from collections.abc import Callable, Sequence
 from functools import lru_cache
@@ -50,6 +51,8 @@ from excella.tools.lookups import (
 )
 from excella.tools.charts import create_chart
 
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_LLM_TIMEOUT_SECONDS = 60.0
@@ -110,6 +113,37 @@ def get_max_rpm() -> int:
         raise ValueError("EXCELLA_MAX_RPM must be non-negative")
 
     return max_rpm
+
+
+def start_rate_limiter_clock() -> None:
+    """Start the shared rate limiter's refill clock at application startup.
+
+    A new InMemoryRateLimiter has an empty bucket and only starts counting at
+    its first acquire, so the first request of a session would wait a whole
+    interval (5 s at 12 RPM). Starting the clock early lets that interval pass
+    while the user reads the banner and types. No request is sent, nothing
+    blocks, and the configured rate still applies.
+    """
+
+    max_rpm = get_max_rpm()
+    limiter = get_rate_limiter(max_rpm)
+
+    if limiter is None:
+        logger.debug("Rate limiting is disabled (EXCELLA_MAX_RPM=0)")
+        return
+
+    # Only a never-used limiter: acquiring from a running one could take a
+    # token that a real request needs.
+    if limiter.last is not None:
+        return
+
+    # On a new limiter this records the start time and returns False.
+    limiter.acquire(blocking=False)
+    logger.debug(
+        "Rate limiter clock started at %d RPM; first request allowed after %.1fs",
+        max_rpm,
+        60 / max_rpm,
+    )
 
 
 def build_llm() -> BaseChatModel:

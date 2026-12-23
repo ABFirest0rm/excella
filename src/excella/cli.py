@@ -28,7 +28,7 @@ from langgraph.types import Command
 
 from excella import ui
 from excella.banner import BannerInfo, print_banner
-from excella.graph import DEFAULT_MODEL, get_graph
+from excella.graph import DEFAULT_MODEL, get_graph, start_rate_limiter_clock
 from excella.instrumentation import TimingCallbackHandler
 from excella.ui import print_approval_request
 
@@ -230,6 +230,8 @@ def main(argv: list[str] | None = None) -> None:
     # Never crash on a character the console's encoding cannot show.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
+
+    start_rate_limiter_clock()
 
     if not args.no_banner:
         print_banner(banner_info())
