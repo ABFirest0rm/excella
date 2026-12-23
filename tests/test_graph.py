@@ -21,7 +21,7 @@ from excella.graph import (
     build_llm,
 )
 from excella.schemas import ExcelEnvironment, SheetInfo, WorkbookInfo
-from fakes import ScriptedChatModel, answer, tool_call
+from fakes import ScriptedChatModel, answer, multi_tool_call, tool_call, tool_results
 
 
 ENVIRONMENT = ExcelEnvironment(
@@ -38,6 +38,9 @@ ENVIRONMENT = ExcelEnvironment(
 
 calls: list[dict] = []
 
+# Real side effects of gated_write, in the order they happened.
+effects: list[str] = []
+
 
 @tool
 def ping(text: str = "x") -> dict:
@@ -53,9 +56,25 @@ def ask_approval(cell: str) -> dict:
     return {"status": "success" if decision is True else "cancelled"}
 
 
+@tool
+def gated_write(name: str) -> dict:
+    """Stub approval-gated write, like create_chart, that records each
+    real side effect. ``seen`` is what earlier writes had already done
+    when this call planned, like a chart choosing a free location."""
+    seen = list(effects)
+    decision = interrupt({"type": "write_approval", "name": name, "seen": seen})
+
+    if decision is not True:
+        return {"status": "cancelled", "name": name}
+
+    effects.append(name)
+    return {"status": "success", "name": name, "seen": seen}
+
+
 @pytest.fixture(autouse=True)
 def reset_calls():
     calls.clear()
+    effects.clear()
 
 
 def make_graph(model, tools=(ping,), **kwargs):
@@ -94,7 +113,6 @@ def test_default_tool_registry():
         "plan_lookup",
         "execute_lookup",
         "add_lookup_columns",
-        "plan_chart",
         "create_chart",
     ]
 
@@ -237,3 +255,87 @@ def test_tool_interrupt_pauses_and_resumes_inside_agent_graph(approved, status):
     assert f'"status": "{status}"' in tool_message.content
     assert resumed["messages"][-1].content == "ok"
     assert_history_valid(resumed["messages"])
+
+
+# -- several tool calls in one model message -------------------------------------
+
+@pytest.mark.parametrize(
+    "decisions",
+    [(True, True), (True, False), (False, True), (False, False)],
+)
+def test_each_gated_call_gets_its_own_decision_and_runs_once(decisions):
+    # Gemini may request several writes in one message. LangGraph re-runs a
+    # whole graph step on resume, so the calls must run one per step: each
+    # approval then belongs to one call, and an approved write is never
+    # repeated when a later call pauses.
+    model = ScriptedChatModel(script=[
+        multi_tool_call(
+            ("gated_write", {"name": "A"}),
+            ("ping", {"text": "between"}),
+            ("gated_write", {"name": "B"}),
+        ),
+        answer("done"),
+    ])
+    graph = make_graph(model, tools=(ping, gated_write))
+    cfg = config(f"multi-approval-{decisions}")
+
+    state = graph.invoke({"messages": [HumanMessage("two writes")]}, cfg)
+    shown = []
+
+    for decision in decisions:
+        assert len(state["__interrupt__"]) == 1
+        request = state["__interrupt__"][0].value
+        shown.append(request["name"])
+
+        # The second call plans only after the first has finished.
+        if request["name"] == "B":
+            assert request["seen"] == (["A"] if decisions[0] else [])
+
+        state = graph.invoke(Command(resume=decision), cfg)
+
+    assert "__interrupt__" not in state
+    assert shown == ["A", "B"]
+
+    # Exactly the approved writes happened, once each, in order.
+    assert effects == [name for name, ok in zip("AB", decisions) if ok]
+
+    # The completed read between them was not re-run by either resume.
+    assert calls == [{"text": "between"}]
+
+    results = {r.get("name", "ping"): r for r in tool_results(state)}
+    for name, ok in zip("AB", decisions):
+        assert results[name]["status"] == ("success" if ok else "cancelled")
+
+    assert state["messages"][-1].content == "done"
+    assert_history_valid(state["messages"])
+
+
+def test_tool_calls_run_in_the_order_requested():
+    model = ScriptedChatModel(script=[
+        multi_tool_call(*[("ping", {"text": str(i)}) for i in range(4)]),
+        answer("done"),
+    ])
+
+    out = make_graph(model).invoke({"messages": [HumanMessage("go")]}, config("order"))
+
+    assert calls == [{"text": str(i)} for i in range(4)]
+    kinds = [type(m).__name__ for m in out["messages"]]
+    assert kinds == ["HumanMessage", "AIMessage"] + ["ToolMessage"] * 4 + ["AIMessage"]
+    assert_history_valid(out["messages"])
+
+
+@pytest.mark.parametrize("limit", [4, 5, 10, 30])
+def test_budget_counts_every_tool_call_in_a_message(limit):
+    # Three calls per message now cost three tools steps, not one.
+    model = ScriptedChatModel(fallback=lambda messages: multi_tool_call(
+        ("ping", {"text": "a"}), ("ping", {"text": "b"}), ("ping", {"text": "c"}),
+    ))
+    graph = make_graph(model, recursion_limit=limit)
+
+    out = graph.invoke({"messages": [HumanMessage("loop")]}, config(f"multi-budget-{limit}"))
+
+    last = out["messages"][-1]
+    assert last.content == STEP_LIMIT_MESSAGE
+    assert not last.tool_calls
+    assert len(calls) % 3 == 0  # never stopped halfway through a message
+    assert_history_valid(out["messages"])

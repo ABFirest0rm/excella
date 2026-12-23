@@ -1,7 +1,9 @@
 """LangGraph construction for the Excella agent.
 
-The graph is a standard ReAct loop: ``agent`` (model) -> ``tools`` -> ``agent``
-until the model answers without tool calls.
+The graph is a ReAct loop: ``agent`` (model) -> ``tools`` -> ``agent`` until
+the model answers without tool calls. When the model requests several tool
+calls at once, ``tools`` runs them one per graph step, in order (see
+``make_tools_node``).
 
 Construction is lazy so importing this module needs no API key, network or
 Excel. Use ``get_graph()`` (or ``from excella.graph import graph``) for the
@@ -23,8 +25,9 @@ from typing import Any
 
 from dotenv import load_dotenv
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
 from langchain_core.rate_limiters import InMemoryRateLimiter
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
@@ -45,7 +48,7 @@ from excella.tools.lookups import (
     plan_lookup,
     add_lookup_columns,
 )
-from excella.tools.charts import plan_chart, create_chart
+from excella.tools.charts import create_chart
 
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -72,7 +75,6 @@ TOOLS: list[BaseTool] = [
     plan_lookup,
     execute_lookup,
     add_lookup_columns,
-    plan_chart,
     create_chart,
 ]
 
@@ -151,19 +153,80 @@ def make_agent_node(
 
         response = model.invoke(messages)
 
-        # Stop cleanly near the step budget. Honouring a tool call needs
-        # two more steps (tools, then agent), and the agent's final answer
-        # must itself finish before the limit, so stop at <= 2 remaining
-        # (verified empirically in tests/test_graph.py). Returning a plain
-        # message instead of the tool call keeps the history valid: no
+        # Stop cleanly near the step budget. Each requested tool call needs
+        # one ``tools`` step, then one more step returns to the agent, whose
+        # final answer must itself finish before the limit. So with N tool
+        # calls, stop at <= N + 1 remaining (N = 1 gives the original <= 2,
+        # verified empirically in tests/test_graph.py). Returning a plain
+        # message instead of the tool calls keeps the history valid: no
         # AIMessage is left with an unanswered tool call, so the next user
         # turn works normally.
-        if getattr(response, "tool_calls", None) and state["remaining_steps"] <= 2:
+        tool_calls = getattr(response, "tool_calls", None) or []
+
+        if tool_calls and state["remaining_steps"] <= len(tool_calls) + 1:
             return {"messages": [AIMessage(content=STEP_LIMIT_MESSAGE)]}
 
         return {"messages": [response]}
 
     return agent_node
+
+
+def pending_tool_calls(messages: Sequence[AnyMessage]) -> list[dict[str, Any]]:
+    """Tool calls in the latest AIMessage that have no ToolMessage yet."""
+
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+
+        if isinstance(message, AIMessage):
+            answered = {
+                later.tool_call_id
+                for later in messages[index + 1:]
+                if isinstance(later, ToolMessage)
+            }
+
+            return [
+                dict(call)
+                for call in message.tool_calls
+                if call["id"] not in answered
+            ]
+
+    return []
+
+
+def make_tools_node(tool_node: ToolNode) -> Callable[..., Any]:
+    """Create the node that runs exactly one pending tool call per step.
+
+    Why not hand the whole AIMessage to ToolNode? ToolNode runs every call
+    of a message inside one graph step, in parallel threads. LangGraph
+    re-runs a whole step when it resumes after interrupt(), so:
+
+    - an approval could be matched to the wrong call (threads reach
+      interrupt() in a different order on each run), and
+    - a call that had already been approved and written would run, and
+      write, again when a later call in the same step paused.
+
+    Running one call per step fixes both. Each completed call's ToolMessage
+    is checkpointed before the next call starts, so a resume only re-runs
+    the call that is waiting for approval, and each approval belongs to
+    exactly one call. It also means a later call sees the workbook as the
+    earlier calls left it (e.g. a second chart is placed below the first).
+    """
+
+    def tools(state: AgentState, config: RunnableConfig) -> Any:
+        """Run the first tool call that has no result yet."""
+
+        call = pending_tool_calls(state["messages"])[0]
+        single_call = AIMessage(content="", tool_calls=[call])
+
+        return tool_node.invoke({"messages": [single_call]}, config)
+
+    return tools
+
+
+def route_after_tools(state: AgentState) -> str:
+    """Keep running tools until every call of the AIMessage is answered."""
+
+    return "tools" if pending_tool_calls(state["messages"]) else "agent"
 
 
 def build_graph(
@@ -185,15 +248,18 @@ def build_graph(
         "agent",
         make_agent_node(chat_model.bind_tools(tool_list), environment_provider),
     )
-    builder.add_node("tools", ToolNode(tool_list))
+    builder.add_node("tools", make_tools_node(ToolNode(tool_list)))
 
     builder.add_edge(START, "agent")
 
     # Route to tools when the model requested any; otherwise finish.
     builder.add_conditional_edges("agent", tools_condition)
 
-    # Return to the agent after tool execution.
-    builder.add_edge("tools", "agent")
+    # Run the next pending tool call, or return to the agent when all of
+    # the AIMessage's tool calls have results.
+    builder.add_conditional_edges(
+        "tools", route_after_tools, ["tools", "agent"]
+    )
 
     compiled = builder.compile(
         checkpointer=checkpointer if checkpointer is not None else InMemorySaver()

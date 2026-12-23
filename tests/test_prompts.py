@@ -49,3 +49,17 @@ def test_prompt_documents_new_capabilities():
     assert "Never substitute a different column, operation" in BASE_PROMPT
     # The rule now enforced in code must not come back.
     assert "Never submit a noncontiguous plan" not in BASE_PROMPT
+
+
+def test_prompt_encourages_combined_column_search():
+    assert "^(Month|Sales|Expenses)$" in BASE_PROMPT
+    assert "Escape regex special characters" in BASE_PROMPT
+    assert "confirm that every requested header was" in BASE_PROMPT
+
+
+def test_prompt_describes_single_chart_tool():
+    assert "call create_chart once per chart" in BASE_PROMPT
+    assert "Other existing worksheets are unsupported" in BASE_PROMPT
+    # The model no longer plans charts or passes plans back.
+    assert "plan_chart" not in BASE_PROMPT
+    assert "complete ready plan to create_chart" not in BASE_PROMPT

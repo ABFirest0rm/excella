@@ -32,6 +32,19 @@ def tool_call(name: str, **args: Any) -> AIMessage:
     )
 
 
+def multi_tool_call(*calls: tuple[str, dict[str, Any]]) -> AIMessage:
+    """One AIMessage requesting several tool calls, like Gemini's
+    parallel function calling. ``calls`` are ``(name, args)`` pairs."""
+
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {"name": name, "args": args, "id": f"call_{next(_ids)}"}
+            for name, args in calls
+        ],
+    )
+
+
 def answer(text: str) -> AIMessage:
     return AIMessage(content=text)
 
@@ -89,6 +102,41 @@ def run_tool_in_agent_graph(tool: Any, args: dict[str, Any], *, thread_id: str):
     config = {"configurable": {"thread_id": thread_id}}
     state = graph.invoke({"messages": [HumanMessage("run tool")]}, config)
     return graph, config, state
+
+
+def run_tool_calls_in_agent_graph(
+    tools: list[Any],
+    calls: list[tuple[str, dict[str, Any]]],
+    *,
+    thread_id: str,
+):
+    """Like run_tool_in_agent_graph, but one AIMessage requests every
+    call in ``calls`` at once. Returns (graph, config, state)."""
+
+    from langchain_core.messages import HumanMessage
+
+    from excella.graph import build_graph
+    from excella.schemas import ExcelEnvironment
+
+    model = ScriptedChatModel(script=[multi_tool_call(*calls), answer("done")])
+    graph = build_graph(model, tools, environment_provider=lambda: ExcelEnvironment())
+    config = {"configurable": {"thread_id": thread_id}}
+    state = graph.invoke({"messages": [HumanMessage("run tools")]}, config)
+    return graph, config, state
+
+
+def tool_results(state: dict[str, Any]) -> list[Any]:
+    """Every ToolMessage's parsed JSON content, in order."""
+
+    import json
+
+    from langchain_core.messages import ToolMessage
+
+    return [
+        json.loads(m.content)
+        for m in state["messages"]
+        if isinstance(m, ToolMessage)
+    ]
 
 
 def last_tool_result(state: dict[str, Any]) -> Any:

@@ -1,7 +1,23 @@
+"""Native Excel charts: one approval-gated tool with deterministic planning.
+
+create_chart runs three stages for each chart:
+
+1. Plan, inside a LangGraph @task so the result is checkpointed: validate
+   the source columns and choose a free destination (build_chart_plan).
+2. interrupt(): show the plan and wait for the user's decision.
+3. After approval only: revalidate the approved source range and
+   destination against the live workbook, then create the chart
+   (execute_chart_plan).
+
+The model supplies only planning arguments. It never receives or passes
+back a computed plan, so it cannot alter the range or placement the user
+approves.
+"""
+
 import math
+from datetime import datetime, time
 
 from excella.schemas import (
-    PlanChartArgs,
     ChartPlan,
     CreateChartArgs,
 )
@@ -33,6 +49,8 @@ CHART_TYPES = {
     "pie": 5,
 }
 
+MAX_CATEGORY_LABEL_LENGTH = 60
+
 def last_data_row(sheet, column_index: int) -> int:
     last_row = sheet.cells.last_cell.row
     bottom = sheet.cells(last_row, column_index)
@@ -59,9 +77,38 @@ def read_column_values(
 
     return [values]
 
+
+def category_label(sheet, row: int, column: int) -> str:
+    """Readable text of one category cell, for the approval preview.
+
+    Built from the cell's value, not its displayed text, so column width
+    ("####") and number formats cannot change it between planning and
+    the post-approval check.
+    """
+
+    value = sheet.range((row, column)).value
+
+    if isinstance(value, datetime):
+        if value.time() == time(0, 0):
+            label = value.date().isoformat()
+        else:
+            label = value.isoformat(sep=" ")
+
+    elif isinstance(value, float) and value.is_integer():
+        label = str(int(value))
+
+    else:
+        label = str(value)
+
+    if len(label) > MAX_CATEGORY_LABEL_LENGTH:
+        label = label[:MAX_CATEGORY_LABEL_LENGTH - 3] + "..."
+
+    return label
+
+
 def inspect_chart_source(
     sheet,
-    request: PlanChartArgs,
+    request: CreateChartArgs,
 ) -> dict:
     """Validate chart source columns without modifying Excel."""
 
@@ -169,11 +216,19 @@ def inspect_chart_source(
                     "reason": "all_zero_pie_values",
                 }
 
+    # First and last labels let the user spot a header or totals row
+    # inside the range. The range itself is never trimmed.
     return {
         "status": "ready",
         "start_row": 2,
         "end_row": end_row,
         "point_count": end_row - 1,
+        "first_category": category_label(
+            sheet, 2, request.category_column_index
+        ),
+        "last_category": category_label(
+            sheet, end_row, request.category_column_index
+        ),
     }
 
 
@@ -290,7 +345,7 @@ def resolve_new_sheet_name(
 def inspect_chart_destination(
     workbook,
     sheet,
-    request: PlanChartArgs,
+    request: CreateChartArgs,
 ) -> dict:
     if request.destination == "new_sheet":
         if workbook.api.ProtectStructure:
@@ -346,49 +401,21 @@ def inspect_chart_destination(
         "destination_address": address,
     }
 
-@tool(args_schema=PlanChartArgs)
-def plan_chart(
-    workbook_id: str,
-    sheet_name: str,
-    chart_type: Literal["column", "bar", "line", "pie"],
-    category_column_index: int,
-    expected_category_header: str,
-    series_column_indices: list[int],
-    expected_series_headers: list[str],
-    destination: Literal[
-        "same_sheet", "new_sheet"
-    ] = "same_sheet",
-    new_sheet_name: str | None = None,
-    title: str | None = None,
-) -> dict:
-    """Plan a native editable Excel chart from existing columns.
+def build_chart_plan(request: CreateChartArgs) -> dict:
+    """Validate the source and choose a destination for one chart.
 
-    Validates source data and proposes a safe destination.
-    Supports column, bar, line and pie charts.
+    Read-only: never modifies the workbook. Returns a ChartPlan dump
+    with status "ready", or an error dict.
 
     Assumes headers are in row 1 and data starts in row 2.
-    Does not aggregate data or modify the workbook.
     """
 
-    request = PlanChartArgs(
-        workbook_id=workbook_id,
-        sheet_name=sheet_name,
-        chart_type=chart_type,
-        category_column_index=category_column_index,
-        expected_category_header=expected_category_header,
-        series_column_indices=series_column_indices,
-        expected_series_headers=expected_series_headers,
-        destination=destination,
-        new_sheet_name=new_sheet_name,
-        title=title,
-    )
-
     try:
-        pid, workbook_name = workbook_id.split(":", 1)
+        pid, workbook_name = request.workbook_id.split(":", 1)
 
         app = xw.apps[int(pid)]
         workbook = app.books[workbook_name]
-        sheet = workbook.sheets[sheet_name]
+        sheet = workbook.sheets[request.sheet_name]
 
         source = inspect_chart_source(sheet, request)
 
@@ -404,9 +431,9 @@ def plan_chart(
         if target["status"] != "ready":
             return target
 
-        chart_title = title or (
-            f"{', '.join(expected_series_headers)} "
-            f"by {expected_category_header}"
+        chart_title = request.title or (
+            f"{', '.join(request.expected_series_headers)} "
+            f"by {request.expected_category_header}"
         )
 
         plan = ChartPlan(
@@ -414,6 +441,8 @@ def plan_chart(
             workbook_name=workbook.name,
             start_row=source["start_row"],
             end_row=source["end_row"],
+            first_category=source["first_category"],
+            last_category=source["last_category"],
             destination_sheet_name=target[
                 "destination_sheet_name"
             ],
@@ -432,8 +461,6 @@ def plan_chart(
             "reason": "excel_inspection_failed",
             "message": str(exc),
         }
-
-plan_chart.handle_validation_error = lambda error: str(error)
 
 
 def verify_chart_series(
@@ -618,80 +645,75 @@ def create_native_chart(
         }
 
 @task
-def inspect_chart_plan(request: dict) -> dict:
-    return plan_chart.invoke(request)
+def plan_chart_task(request: dict) -> dict:
+    """Checkpointed planning step for create_chart.
 
-@tool(args_schema=CreateChartArgs)
-def create_chart(plan: ChartPlan) -> dict:
-    """Create a native Excel chart after user approval.
-
-    Pass the complete ready plan returned by plan_chart
-    without modifying its fields.
+    LangGraph re-runs a tool from the top when it resumes after
+    interrupt(). Because this is a @task, the resumed run gets the saved
+    plan back instead of planning again, so the plan executed is exactly
+    the plan the user saw. Changes made while approval was pending are
+    caught by execute_chart_plan's revalidation, never by re-planning.
     """
 
+    return build_chart_plan(CreateChartArgs.model_validate(request))
+
+
+def approval_request(plan: ChartPlan) -> dict:
+    """The interrupt payload: everything the user needs to decide."""
+
+    request = plan.request
+
+    return {
+        "type": "chart_creation_approval",
+        "workbook_id": request.workbook_id,
+        "source_sheet": request.sheet_name,
+        "destination_sheet": plan.destination_sheet_name,
+        "address": plan.destination_address,
+        "chart_type": request.chart_type,
+        "chart_title": plan.chart_title,
+        "category": request.expected_category_header,
+        "category_column": request.category_column_index,
+        "first_category": plan.first_category,
+        "last_category": plan.last_category,
+        "point_count": plan.end_row - plan.start_row + 1,
+        "series": request.expected_series_headers,
+        "series_columns": request.series_column_indices,
+        "start_row": plan.start_row,
+        "end_row": plan.end_row,
+        "will_create_sheet": request.destination == "new_sheet",
+    }
+
+
+def execute_chart_plan(plan: ChartPlan) -> dict:
+    """Revalidate an approved plan against the live workbook, then create it.
+
+    Runs only after approval. The workbook may have changed while the
+    user was deciding, so the approved source range and destination are
+    checked again. Any difference cancels instead of re-planning.
+    """
+
+    request = plan.request
     write_attempted = False
 
     try:
-        request = plan.request.model_dump(exclude_none=True)
-
-        # Validate and checkpoint the original proposal.
-        original = inspect_chart_plan(request).result()
-
-        if original["status"] != "ready":
-            return original
-
-        if original != plan.model_dump(exclude_none=True):
-            return {
-                "status": "error",
-                "reason": "stale_chart_plan",
-            }
-
-        # Request approval for this exact proposal.
-        approved = interrupt({
-            "type": "chart_creation_approval",
-            "workbook_id": plan.request.workbook_id,
-            "source_sheet": plan.request.sheet_name,
-            "destination_sheet": plan.destination_sheet_name,
-            "address": plan.destination_address,
-            "chart_type": plan.request.chart_type,
-            "chart_title": plan.chart_title,
-            "category": plan.request.expected_category_header,
-            "category_column": plan.request.category_column_index,
-            "series": plan.request.expected_series_headers,
-            "series_columns": plan.request.series_column_indices,
-            "start_row": plan.start_row,
-            "end_row": plan.end_row,
-            "will_create_sheet": (
-                plan.request.destination == "new_sheet"
-            ),
-        })
-
-        if approved is not True:
-            return {
-                "status": "cancelled",
-                "reason": "chart_creation_rejected",
-            }
-
         # Resolve the original workbook and source worksheet.
-        pid, workbook_name = (
-            plan.request.workbook_id.split(":", 1)
-        )
+        pid, workbook_name = request.workbook_id.split(":", 1)
 
         app = xw.apps[int(pid)]
         workbook = app.books[workbook_name]
 
-        source = workbook.sheets[plan.request.sheet_name]
+        source = workbook.sheets[request.sheet_name]
 
-        # Revalidate the approved source ranges.
-        current_source = inspect_chart_source(
-            source,
-            plan.request,
-        )
+        # Revalidate the approved source range, including the category
+        # labels the user saw in the approval.
+        current_source = inspect_chart_source(source, request)
 
         if (
             current_source["status"] != "ready"
             or current_source["start_row"] != plan.start_row
             or current_source["end_row"] != plan.end_row
+            or current_source["first_category"] != plan.first_category
+            or current_source["last_category"] != plan.last_category
         ):
             return {
                 "status": "cancelled",
@@ -699,7 +721,7 @@ def create_chart(plan: ChartPlan) -> dict:
             }
 
         # Revalidate only the approved destination.
-        if plan.request.destination == "same_sheet":
+        if request.destination == "same_sheet":
             area = source.range(plan.destination_address)
 
             if (
@@ -733,7 +755,7 @@ def create_chart(plan: ChartPlan) -> dict:
 
         write_attempted = True
 
-        if plan.request.destination == "new_sheet":
+        if request.destination == "new_sheet":
             destination = workbook.sheets.add(
                 plan.destination_sheet_name,
                 after=source,
@@ -748,7 +770,7 @@ def create_chart(plan: ChartPlan) -> dict:
         )
 
         result["new_sheet_created"] = (
-            plan.request.destination == "new_sheet"
+            request.destination == "new_sheet"
         )
 
         if result["status"] != "success":
@@ -761,9 +783,6 @@ def create_chart(plan: ChartPlan) -> dict:
 
         return result
 
-    except GraphInterrupt:
-        raise
-
     except Exception as exc:
         return {
             "status": "error",
@@ -771,3 +790,87 @@ def create_chart(plan: ChartPlan) -> dict:
             "message": str(exc),
             "workbook_may_be_modified": write_attempted,
         }
+
+
+@tool(args_schema=CreateChartArgs)
+def create_chart(
+    workbook_id: str,
+    sheet_name: str,
+    chart_type: Literal["column", "bar", "line", "pie"],
+    category_column_index: int,
+    expected_category_header: str,
+    series_column_indices: list[int],
+    expected_series_headers: list[str],
+    destination: Literal[
+        "same_sheet", "new_sheet"
+    ] = "same_sheet",
+    new_sheet_name: str | None = None,
+    title: str | None = None,
+) -> dict:
+    """Create a native editable Excel chart from existing columns.
+
+    Validates the source columns, chooses a free location and asks the
+    user to approve before creating anything. Supports column, bar,
+    line and pie charts linked to the source cells.
+
+    Call once per chart. Several calls run one after another, each with
+    its own approval and placement.
+
+    The chart is placed on the source worksheet (same_sheet) or on a new
+    worksheet (new_sheet). Other existing worksheets are unsupported.
+
+    Assumes headers are in row 1 and data starts in row 2. Charts the
+    rows as they are: never aggregates, groups or removes rows.
+    """
+
+    try:
+        request = CreateChartArgs(
+            workbook_id=workbook_id,
+            sheet_name=sheet_name,
+            chart_type=chart_type,
+            category_column_index=category_column_index,
+            expected_category_header=expected_category_header,
+            series_column_indices=series_column_indices,
+            expected_series_headers=expected_series_headers,
+            destination=destination,
+            new_sheet_name=new_sheet_name,
+            title=title,
+        )
+
+        # 1. Plan once; checkpointed across the approval interrupt.
+        planned = plan_chart_task(
+            request.model_dump(exclude_none=True)
+        ).result()
+
+        if planned["status"] != "ready":
+            return planned
+
+        plan = ChartPlan.model_validate(planned)
+
+        # 2. Request approval for this exact plan.
+        approved = interrupt(approval_request(plan))
+
+        if approved is not True:
+            return {
+                "status": "cancelled",
+                "reason": "chart_creation_rejected",
+            }
+
+        # 3. Revalidate against the live workbook and create.
+        return execute_chart_plan(plan)
+
+    except GraphInterrupt:
+        raise
+
+    except Exception as exc:
+        # Everything before execute_chart_plan is read-only, and
+        # execute_chart_plan reports its own failures.
+        return {
+            "status": "error",
+            "reason": "chart_operation_failed",
+            "message": str(exc),
+            "workbook_may_be_modified": False,
+        }
+
+
+create_chart.handle_validation_error = lambda error: str(error)

@@ -27,7 +27,7 @@ from excella.tools.calculations import execute_calculation
 from excella.tools.cells import write_cell
 from excella.tools.columns import search_columns
 from excella.tools.lookups import execute_lookup, plan_lookup, add_lookup_columns
-from excella.tools.charts import plan_chart, create_chart
+from excella.tools.charts import create_chart
 
 # Same list as excella.graph.tools. Not imported from graph.py because
 # importing it constructs the Gemini client and loads .env.
@@ -39,7 +39,6 @@ TOOLS = [
     plan_lookup,
     execute_lookup,
     add_lookup_columns,
-    plan_chart,
     create_chart,
 ]
 
@@ -209,24 +208,91 @@ def test_non_scalar_values_rejected(field, bad):
     with pytest.raises(Exception):
         ExecuteLookupArgs.model_validate({**BASE_ARGS, field: bad})
 
-def test_chart_tool_schema():
-    planning = gemini_properties(plan_chart)
-    props = planning["properties"]
+def _required_by_path(gemini: dict, pydantic: dict, defs: dict, path: str = "") -> list:
+    """Pair Gemini's and Pydantic's ``required`` lists for every object
+    in a tool's parameters, including nested objects and array items."""
+
+    while "$ref" in pydantic:
+        pydantic = defs[pydantic["$ref"].split("/")[-1]]
+
+    # Optional fields are anyOf [schema, null] in Pydantic's schema.
+    if "anyOf" in pydantic and "any_of" not in gemini:
+        branches = [b for b in pydantic["anyOf"] if b.get("type") != "null"]
+        if len(branches) == 1:
+            return _required_by_path(gemini, branches[0], defs, path)
+
+    pairs = []
+
+    if "properties" in gemini and "properties" in pydantic:
+        pairs.append((
+            path or "<root>",
+            sorted(gemini.get("required", [])),
+            sorted(pydantic.get("required", [])),
+        ))
+
+        for name, child in gemini["properties"].items():
+            if name in pydantic["properties"]:
+                pairs += _required_by_path(
+                    child, pydantic["properties"][name], defs, f"{path}.{name}"
+                )
+
+    if "items" in gemini and "items" in pydantic:
+        pairs += _required_by_path(
+            gemini["items"], pydantic["items"], defs, f"{path}[]"
+        )
+
+    return pairs
+
+
+@pytest.mark.parametrize("tool", TOOLS, ids=lambda t: t.name)
+def test_gemini_required_fields_match_pydantic(tool):
+    # langchain-google-genai marked every field of a nested model as
+    # required (seen with the old create_chart(plan=...) schema), which
+    # told Gemini to send optional fields such as new_sheet_name.
+    pydantic = tool.tool_call_schema.model_json_schema()
+    defs = pydantic.get("$defs", {})
+
+    pairs = _required_by_path(gemini_properties(tool), pydantic, defs)
+
+    assert pairs, f"{tool.name}: no object schemas compared"
+
+    for path, declared, expected in pairs:
+        assert declared == expected, (
+            f"{tool.name}{path}: Gemini requires {declared}, "
+            f"Pydantic requires {expected} ({VERSIONS})"
+        )
+
+
+def test_chart_tool_schema_is_flat():
+    parameters = gemini_properties(create_chart)
+    props = parameters["properties"]
 
     assert set(props["chart_type"]["enum"]) == {
         "column", "bar", "line", "pie"
     }
-
+    assert set(props["destination"]["enum"]) == {"same_sheet", "new_sheet"}
     assert props["series_column_indices"]["type"] == "ARRAY"
 
-    execution = gemini_properties(create_chart)
+    # The model supplies planning arguments only: no computed plan.
+    assert "plan" not in props
+    assert all(prop.get("type") != "OBJECT" for prop in props.values())
 
-    assert execution["properties"]["plan"]["type"] == "OBJECT"
-    assert set(execution["required"]) == {"plan"}
+    assert set(parameters["required"]) == {
+        "workbook_id",
+        "sheet_name",
+        "chart_type",
+        "category_column_index",
+        "expected_category_header",
+        "series_column_indices",
+        "expected_series_headers",
+    }
 
-    nested = execution["properties"]["plan"]["properties"]
+    # Optional fields carry real descriptions, not adapter placeholders.
+    for field in ("new_sheet_name", "title"):
+        description = props[field]["description"]
+        assert "Optional" in description
+        assert "{" not in description
 
-    assert nested["request"]["type"] == "OBJECT"
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

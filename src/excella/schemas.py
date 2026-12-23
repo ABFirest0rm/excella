@@ -158,8 +158,13 @@ class AddLookupColumnsArgs(BaseModel):
             raise ValueError("search_mode must be -1 or 1")
         return value
 
-class PlanChartArgs(BaseModel):
-    """Input arguments for native Excel chart planning."""
+class CreateChartArgs(BaseModel):
+    """Arguments for approval-gated native Excel chart creation.
+
+    The model supplies only these planning arguments. Excella derives
+    the data range, placement and title itself, so the model never
+    passes a computed plan back (see excella.tools.charts).
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -190,10 +195,16 @@ class PlanChartArgs(BaseModel):
             "Omit entirely when destination is 'same_sheet'."
         ),
     )
-    title: str | SkipJsonSchema[None] = None
+    title: str | SkipJsonSchema[None] = Field(
+        default=None,
+        description=(
+            "Optional chart title. Only provide when the user "
+            "requested one; otherwise omit it for a default title."
+        ),
+    )
 
     @model_validator(mode="after")
-    def validate_chart(self) -> "PlanChartArgs":
+    def validate_chart(self) -> "CreateChartArgs":
         indices = self.series_column_indices
 
         if any(not 1 <= index <= 16384 for index in indices):
@@ -225,15 +236,23 @@ class PlanChartArgs(BaseModel):
 
 
 class ChartPlan(BaseModel):
-    """Validated proposal returned by plan_chart."""
+    """Internal chart proposal: computed by Excella, shown for approval.
+
+    Never part of a tool schema, so the model cannot supply or edit it.
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    request: PlanChartArgs
+    request: CreateChartArgs
     workbook_name: str
 
     start_row: int = Field(ge=2, le=2)
     end_row: int = Field(ge=2, le=1048576)
+
+    # Shown in the approval so the user can spot a header or totals row
+    # inside the charted range. Rows are never silently excluded.
+    first_category: str
+    last_category: str
 
     destination_sheet_name: str
     destination_address: str
@@ -241,10 +260,3 @@ class ChartPlan(BaseModel):
     chart_title: str
 
     status: Literal["ready"]
-
-class CreateChartArgs(BaseModel):
-    """Arguments for approval-gated chart creation."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    plan: ChartPlan

@@ -59,6 +59,14 @@ COLUMN DISCOVERY:
 - Without a relevant location, allow automatic search priority:
   active sheet, other sheets of active workbook, other workbooks.
 - Prefer anchored, case-insensitive regex patterns for exact headers.
+- When several known headers are needed together, find them in one
+  search_columns call with an anchored alternation, for example
+  ^(Month|Sales|Expenses)$. Escape regex special characters such as
+  ( ) [ ] . $ + ? * | inside each header.
+- After a combined search, confirm that every requested header was
+  found, and in one worksheet when the operation requires that.
+  Check matches and other_locations. Search again only for missing
+  headers, and never assume a missing column exists.
 - A multiple_matches result is not necessarily ambiguous.
   Select a uniquely appropriate exact or semantic match.
 - If other_locations shows the header in a sheet or workbook the
@@ -163,14 +171,17 @@ NATIVE CHARTS:
 - Use one category column and one to five numeric series.
 - Pie charts require exactly one numeric series.
 - Preserve the user's requested series order and chart type.
-- Use plan_chart to validate the source data and destination.
+- Call create_chart directly with the verified columns. It validates
+  the source data, chooses a free location, and requests human
+  approval before creating anything.
+- For several charts, call create_chart once per chart. Each chart is
+  validated, approved, and placed separately.
+- Charts go on the source worksheet (same_sheet) or on a new
+  worksheet (new_sheet). Other existing worksheets are unsupported.
 - Default to same_sheet unless the user requests a new worksheet.
-- Use new_sheet for charts on newly created worksheets.
 - Supply new_sheet_name and title only when explicitly requested.
 - Chart creation does not aggregate, summarize, or group data.
 - Never claim that individual rows represent aggregated totals.
-- Pass the complete ready plan to create_chart without modification.
-- Chart creation always requires human approval.
 - Respect all cancellations and never retry a cancelled creation.
 - Report chart creation success only after create_chart confirms it.
 - Report any cleanup failure or retained worksheet accurately.

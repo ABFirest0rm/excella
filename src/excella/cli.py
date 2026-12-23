@@ -103,7 +103,14 @@ def print_approval_request(request: dict) -> None:
 
         print(
             f"\nCategories: {request['category']} "
-            f"({category}{start}:{category}{end})"
+            f"({category}{start}:{category}{end}, "
+            f"{request['point_count']} rows)"
+        )
+        print(f"  First: {request['first_category']}")
+        print(f"  Last:  {request['last_category']}")
+        print(
+            "  Every row in this range is charted as-is. Check that "
+            "the first and last rows are data, not headers or totals."
         )
 
         print("\nSeries:")
