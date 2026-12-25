@@ -38,10 +38,12 @@ A [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) agent le
 flowchart TB
     U([You]) <--> A[Agent<br/>Gemini]
     A <--> T[Tools]
-    T <-->|reads, empty-cell writes| X[(Excel)]
-    T -->|protected change| P{Approve?}
-    P -->|yes| V[Recheck<br/>live workbook]
-    V -->|still valid| X
+    T <--> D[Reads and<br/>empty-cell writes]
+    T --> C[Overwrites, lookup<br/>columns and charts]
+    C --> P[You approve]
+    P --> V[Recheck<br/>live workbook]
+    D <--> X[(Excel)]
+    V --> X
 ```
 
 - **Tool calling.** The model picks the tool and arguments. Code builds the lookup formulas and chooses where new columns and charts go. Tool calls run one at a time, so each approval belongs to exactly one action.
