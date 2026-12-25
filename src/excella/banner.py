@@ -1,15 +1,15 @@
 """Startup banner: the spreadsheet-cell "E" logo plus session details.
 
-The logo is the original 3-column x 12-row cell design. Each terminal line
-shows two spreadsheet rows using half-height block characters, so the
-design is reproduced exactly in 6 lines:
+The logo is an "E" of 3 columns x 7 rows, one terminal line per row, which
+keeps the proportions of the image logo:
 
-    ███ ███ ███     rows 1-2   full width
-    ███             rows 3-4   first column
-    ███ ▄▄▄ ▄▄▄     rows 5-6   first column, then full width
-    ███ ▀▀▀ ▀▀▀     rows 7-8   full width, then first column
-    ███             rows 9-10  first column
-    ███ ███ ███     rows 11-12 full width
+    ███ ███ ███
+    ███
+    ███
+    ███ ███ ███
+    ███
+    ███
+    ███ ███ ███
 
 Terminals known to draw the finer block glyphs (Windows Terminal, VS Code)
 also get a small gap between vertically stacked cells. The legacy console's
@@ -29,14 +29,8 @@ from typing import TextIO
 
 from rich.console import detect_legacy_windows
 
-# The original logo: 1 = green cell. 12 rows x 3 columns.
-LOGO_CELLS = [
-    "111", "111",
-    "100", "100", "100",
-    "111", "111",
-    "100", "100", "100",
-    "111", "111",
-]
+# 1 = green cell. 7 rows x 3 columns.
+LOGO_CELLS = ["111", "100", "100", "111", "100", "100", "111"]
 
 CELL_WIDTH = 3  # characters per spreadsheet cell
 CELL_GAP = " "  # the gap between cells suggests gridlines
@@ -59,26 +53,17 @@ class BannerInfo:
 
 
 def logo_lines(*, unicode: bool = True, gaps: bool = False) -> list[str]:
-    """Render the logo, two spreadsheet rows per line."""
+    """Render the logo, one row of cells per line."""
 
-    if unicode and gaps:
-        # Lower 6/8 and 3/8 blocks leave a sliver of space above each cell.
-        glyphs = {(True, True): "▆", (True, False): "▀", (False, True): "▃", (False, False): " "}
-    elif unicode:
-        glyphs = {(True, True): "█", (True, False): "▀", (False, True): "▄", (False, False): " "}
-    else:
-        glyphs = {(True, True): "#", (True, False): "#", (False, True): "#", (False, False): " "}
+    # The lower 6/8 block leaves a sliver of space above each cell.
+    glyph = ("▆" if gaps else "█") if unicode else "#"
 
-    lines = []
-
-    for top_row, bottom_row in zip(LOGO_CELLS[0::2], LOGO_CELLS[1::2], strict=True):
-        cells = [
-            glyphs[(top == "1", bottom == "1")] * CELL_WIDTH
-            for top, bottom in zip(top_row, bottom_row, strict=True)
-        ]
-        lines.append(CELL_GAP.join(cells).rstrip())
-
-    return lines
+    return [
+        CELL_GAP.join(
+            (glyph if cell == "1" else " ") * CELL_WIDTH for cell in row
+        ).rstrip()
+        for row in LOGO_CELLS
+    ]
 
 
 def info_lines(info: BannerInfo) -> list[str]:
@@ -103,6 +88,7 @@ def info_lines(info: BannerInfo) -> list[str]:
         "",
         f"{info.model} · {workbooks}",
         "Overwrites need your approval",
+        "",
         "/undo · /redo · /exit",
     ]
 
@@ -201,6 +187,30 @@ def supports_color(stream: TextIO) -> bool:
     return _enable_windows_ansi(stream)
 
 
+def _in_windows_terminal() -> bool:
+    """Whether the console window belongs to a Windows Terminal window.
+
+    WT_SESSION is missing when Windows opens the terminal by itself, such as
+    for "cmd" typed in the Run box.
+    """
+
+    if sys.platform != "win32":
+        return False
+
+    try:
+        import win32console
+        import win32con
+        import win32gui
+
+        owner = win32gui.GetAncestor(
+            win32console.GetConsoleWindow(), win32con.GA_ROOTOWNER
+        )
+        return win32gui.GetClassName(owner) == "CASCADIA_HOSTING_WINDOW_CLASS"
+
+    except Exception:  # noqa: BLE001 - only decides how the logo is drawn
+        return False
+
+
 def is_modern_terminal() -> bool:
     """True for terminals that draw the finer block and braille glyphs."""
 
@@ -209,13 +219,17 @@ def is_modern_terminal() -> bool:
     if detect_legacy_windows():
         return False
 
-    return bool(os.environ.get("WT_SESSION")) or os.environ.get("TERM_PROGRAM") == "vscode"
+    return (
+        bool(os.environ.get("WT_SESSION"))
+        or os.environ.get("TERM_PROGRAM") == "vscode"
+        or _in_windows_terminal()
+    )
 
 
 def supports_unicode(stream: TextIO) -> bool:
     encoding = getattr(stream, "encoding", None) or "ascii"
     try:
-        "█▀▄▆▃·".encode(encoding)
+        "█▆·".encode(encoding)
         return True
     except (UnicodeEncodeError, LookupError):
         return False

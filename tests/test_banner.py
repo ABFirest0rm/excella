@@ -5,7 +5,6 @@ import io
 import pytest
 
 from excella.banner import (
-    LOGO_CELLS,
     BannerInfo,
     info_lines,
     logo_lines,
@@ -22,31 +21,13 @@ INFO = BannerInfo(
 )
 
 
-def test_logo_reproduces_the_original_cell_design():
-    # 12 rows x 3 columns: bars on rows 1-2, 6-7 and 11-12.
-    assert LOGO_CELLS == [
-        "111", "111", "100", "100", "100", "111",
-        "111", "100", "100", "100", "111", "111",
-    ]
-    assert logo_lines() == [
-        "███ ███ ███",
-        "███",
-        "███ ▄▄▄ ▄▄▄",
-        "███ ▀▀▀ ▀▀▀",
-        "███",
-        "███ ███ ███",
-    ]
+@pytest.mark.parametrize("options, block", [
+    ({}, "███"), ({"gaps": True}, "▆▆▆"), ({"unicode": False}, "###"),
+])
+def test_logo_is_an_e_with_the_middle_arm_centred(options, block):
+    arm = f"{block} {block} {block}"
 
-
-def test_ascii_logo_fallback():
-    assert logo_lines(unicode=False) == [
-        "### ### ###",
-        "###",
-        "### ### ###",
-        "### ### ###",
-        "###",
-        "### ### ###",
-    ]
+    assert logo_lines(**options) == [arm, block, block, arm, block, block, arm]
 
 
 @pytest.mark.parametrize(
@@ -87,8 +68,8 @@ def test_plain_banner_layout():
     lines = banner.strip("\n").split("\n")
     assert lines[0] == "  ███ ███ ███   Excella v0.1.0"
     assert lines[1] == "  ███           Agentic AI coworker for Microsoft Excel"
-    assert lines[2] == "  ███ ▄▄▄ ▄▄▄"
-    assert lines[3].startswith("  ███ ▀▀▀ ▀▀▀   gemini-3.5-flash-lite · 2 workbooks open")
+    assert lines[2] == "  ███"
+    assert lines[3].startswith("  ███ ███ ███   gemini-3.5-flash-lite · 2 workbooks open")
 
 
 def test_wide_terminal_keeps_text_beside_the_logo():
@@ -104,9 +85,9 @@ def test_narrow_terminal_puts_text_below_the_logo(width, unicode):
     lines = render_banner(INFO, width=width, unicode=unicode).strip("\n").split("\n")
     logo = ["  " + line for line in logo_lines(unicode=unicode)]
 
-    assert lines[:8] == [*logo, "", "  Excella v0.1.0"]
+    assert lines[:9] == [*logo, "", "  Excella v0.1.0"]
     assert max(len(line) for line in lines) <= width
-    words = " ".join(" ".join(lines[7:]).split())
+    words = " ".join(" ".join(lines[8:]).split())
     for text in ("2 workbooks open", "Overwrites need your approval",
                  "/undo", "/exit"):
         assert text in words

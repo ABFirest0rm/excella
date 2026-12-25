@@ -303,16 +303,19 @@ def test_gapped_logo_only_changes_glyphs():
 
     solid, gapped = logo_lines(), logo_lines(gaps=True)
 
-    assert gapped == [line.replace("█", "▆").replace("▄", "▃") for line in solid]
+    assert gapped == [line.replace("█", "▆") for line in solid]
 
 
-@pytest.mark.parametrize("env, legacy, modern", [
-    ({"WT_SESSION": "1"}, False, True),
-    ({"TERM_PROGRAM": "vscode"}, False, True),
-    ({"TERM_PROGRAM": "vscode"}, True, False),  # conhost started from VS Code
-    ({}, False, False),
+@pytest.mark.parametrize("env, legacy, window, modern", [
+    ({"WT_SESSION": "1"}, False, "", True),
+    ({"TERM_PROGRAM": "vscode"}, False, "", True),
+    ({"TERM_PROGRAM": "vscode"}, True, "", False),  # conhost started from VS Code
+    ({}, False, "CASCADIA_HOSTING_WINDOW_CLASS", True),  # "cmd" from the Run box
+    ({}, False, "ConsoleWindowClass", False),
 ])
-def test_modern_terminal_detection(monkeypatch, env, legacy, modern):
+def test_modern_terminal_detection(monkeypatch, env, legacy, window, modern):
+    import win32gui
+
     from excella import banner
 
     for name in ("WT_SESSION", "TERM_PROGRAM"):
@@ -320,6 +323,8 @@ def test_modern_terminal_detection(monkeypatch, env, legacy, modern):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(banner, "detect_legacy_windows", lambda: legacy)
+    monkeypatch.setattr(win32gui, "GetAncestor", lambda *args: 1)
+    monkeypatch.setattr(win32gui, "GetClassName", lambda handle: window)
 
     assert banner.is_modern_terminal() is modern
 
