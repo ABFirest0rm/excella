@@ -28,10 +28,15 @@ from langgraph.types import Command
 
 from excella import ui
 from excella.banner import BannerInfo, print_banner
-from excella.graph import DEFAULT_MODEL, get_graph, start_rate_limiter_clock
+from excella.graph import (
+    DEFAULT_MODEL,
+    get_graph,
+    may_be_modified,
+    start_rate_limiter_clock,
+    stop_turn,
+)
 from excella.instrumentation import TimingCallbackHandler
 from excella.ui import print_approval_request
-from excella.tools.lookups import describe_header_change
 from excella.undo import MAX_ENTRIES, UndoBlockedError, history
 
 from prompt_toolkit import PromptSession
@@ -54,15 +59,27 @@ PROMPT_STYLE = Style.from_dict({
 
 # Shown when an approved change could not be applied.
 NOT_APPLIED_REASONS = {
-    "chart_source_changed": "the chart's source data changed while approval was pending",
-    "chart_destination_changed": "the chart's destination changed while approval was pending",
-    "destination_changed": "the destination changed while approval was pending",
     "cell_content_changed": "the cell changed while approval was pending",
-    "stale_plan": "the lookup source changed while approval was pending",
-    "destination_header_mismatch": "the key column changed while approval was pending",
 }
 
 DECLINED_NOTICE = "You declined. Excella made no changes for this operation."
+CANCELLED_NOTICE = "Cancelled. The cell was not overwritten."
+
+# Sent with the user's next message. Without it the model still sees the
+# stopped request in the conversation and may finish it unasked.
+STOPPED_NOTE = (
+    "[Excella: the user stopped the previous request with Ctrl+C. It is "
+    "cancelled. Do not finish any part of it, now or later, unless the user "
+    "asks for that part again.]"
+)
+PARTIAL_CHANGE_WARNING = (
+    "The workbook may have been partly modified. Check it before retrying."
+)
+
+
+class ApprovalCancelled(KeyboardInterrupt):
+    """Ctrl+C at an approval prompt."""
+
 
 def banner_info() -> BannerInfo:
     """Collect the real session details shown in the startup banner."""
@@ -134,23 +151,31 @@ def _tool_warnings(content: object, *, approved: bool) -> list[str]:
 
     warnings = []
 
-    if approved and result.get("needs_user_confirmation"):
-        warnings.append(
-            "The approved change was not applied. "
-            + describe_header_change(result)
-        )
-
-    elif approved and status in ("error", "cancelled"):
+    if (
+        approved and status in ("error", "cancelled")
+        and not result.get("workbook_may_be_modified")
+    ):
         reason = str(result.get("reason", status))
         explanation = NOT_APPLIED_REASONS.get(reason, reason.replace("_", " "))
         warnings.append(f"The approved change was not applied: {explanation}.")
 
     if result.get("workbook_may_be_modified"):
-        warnings.append(
-            "The workbook may have been partly modified. Check it before retrying."
-        )
+        warnings.append(PARTIAL_CHANGE_WARNING)
 
     return warnings
+
+
+def _skipped_calls(messages) -> str | None:
+    """Name the calls that a partial change prevented from running."""
+
+    names = [
+        message.name
+        for message in messages
+        if message.type == "tool"
+        and '"skipped_after_partial_change"' in str(message.content)
+    ]
+
+    return f"Not run: {', '.join(names)}." if names else None
 
 
 def run_turn(
@@ -161,7 +186,26 @@ def run_turn(
     *,
     debug: bool = False,
 ) -> None:
-    """Run one user turn, including any approval round trips."""
+    """Run one user turn. Ctrl+C ends it, leaving a valid conversation."""
+
+    try:
+        _run_turn(graph, graph_input, config, timing, debug=debug)
+
+    except KeyboardInterrupt as stopped:
+        at_approval = isinstance(stopped, ApprovalCancelled)
+        results = stop_turn(graph, config, at_approval=at_approval)
+
+        if at_approval:
+            ui.console.print()  # leave the "Approve? (y/n):" line
+            ui.print_notice(CANCELLED_NOTICE)
+        elif any(may_be_modified(result) for result in results):
+            ui.print_warning(PARTIAL_CHANGE_WARNING)
+
+        raise
+
+
+def _run_turn(graph, graph_input, config, timing, *, debug: bool) -> None:
+    """Stream one turn, including any approval round trips."""
 
     started = perf_counter()
     waiting = 0.0  # time spent at approval prompts
@@ -189,6 +233,13 @@ def run_turn(
                 if debug:
                     _print_diagnostics(update)
 
+                skipped = _skipped_calls(_messages(update))
+
+                if skipped:
+                    activity.stop()
+                    ui.print_warning(skipped)
+                    activity.start()
+
                 for message in _messages(update):
                     if message.type == "tool":
                         warnings = _tool_warnings(message.content, approved=approved)
@@ -209,15 +260,14 @@ def run_turn(
         if pending_interrupt is None:
             break
 
-        print_approval_request(pending_interrupt.value)
-
         asked = perf_counter()
 
         try:
+            print_approval_request(pending_interrupt.value)
             approved = input("Approve? (y/n): ").strip().lower() == "y"
-        except EOFError:
+        except (KeyboardInterrupt, EOFError):
             # Windows can report Ctrl+C at a prompt as end-of-input.
-            raise KeyboardInterrupt from None
+            raise ApprovalCancelled from None
 
         waiting += perf_counter() - asked
 
@@ -339,7 +389,7 @@ def main(argv: list[str] | None = None) -> None:
         style=PROMPT_STYLE,
     )
 
-    notes: list[str] = []  # tells the model what /undo and /redo changed
+    notes: list[str] = []  # tells the model about /undo, /redo and Ctrl+C
 
     while True:
         try:
@@ -381,6 +431,7 @@ def main(argv: list[str] | None = None) -> None:
 
         except KeyboardInterrupt:
             ui.print_warning("Interrupted.")
+            notes.append(STOPPED_NOTE)
 
         except ModelRateLimitError:
             ui.print_error(

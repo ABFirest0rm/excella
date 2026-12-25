@@ -58,7 +58,7 @@ def ask_approval(cell: str) -> dict:
 
 @tool
 def gated_write(name: str) -> dict:
-    """Stub approval-gated write, like create_chart, that records each
+    """Stub approval-gated write, like write_cell, that records each
     real side effect. ``seen`` is what earlier writes had already done
     when this call planned, like a chart choosing a free location."""
     seen = list(effects)
@@ -308,6 +308,28 @@ def test_each_gated_call_gets_its_own_decision_and_runs_once(decisions):
         assert results[name]["status"] == ("success" if ok else "cancelled")
 
     assert state["messages"][-1].content == "done"
+    assert_history_valid(state["messages"])
+
+
+def test_immediate_write_is_not_replayed_when_next_call_needs_approval():
+    @tool
+    def append_columns() -> dict:
+        """Stub immediate lookup append."""
+        effects.append("append")
+        return {"status": "success"}
+
+    model = ScriptedChatModel(script=[
+        multi_tool_call(("append_columns", {}), ("gated_write", {"name": "overwrite"})),
+        answer("done"),
+    ])
+    graph = make_graph(model, tools=(append_columns, gated_write))
+    cfg = config("immediate-then-gated")
+    paused = graph.invoke({"messages": [HumanMessage("append and overwrite")]}, cfg)
+    assert paused["__interrupt__"][0].value["seen"] == ["append"]
+    state = graph.invoke(Command(resume=True), cfg)
+
+    assert effects == ["append", "overwrite"]
+    assert "__interrupt__" not in state
     assert_history_valid(state["messages"])
 
 

@@ -38,19 +38,18 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from excella.excel.environment import get_excel_environment
-from excella.prompts import CONFIRM_COLUMN_INSTRUCTION, build_system_prompt
+from excella.prompts import build_system_prompt
 from excella.schemas import ExcelEnvironment
 from excella.state import AgentState
 from excella.tools.aggregations import plan_column_aggregation
 from excella.tools.calculations import execute_calculation
-from excella.tools.cells import write_cell
+from excella.tools.cells import DECLINED_MESSAGE, write_cell
 from excella.tools.columns import search_columns
 from excella.tools.reading import read_cells
 from excella.tools.lookups import (
     execute_lookup,
     plan_lookup,
     add_lookup_columns,
-    describe_header_change,
 )
 from excella.tools.charts import create_chart
 
@@ -73,12 +72,6 @@ STEP_LIMIT_MESSAGE = (
     "the request or ask me to continue."
 )
 
-SKIPPED_RESULT = {
-    "status": "cancelled",
-    "reason": "skipped_until_user_confirms",
-    "message": "Not run: the user must first confirm a changed column.",
-}
-
 TOOLS: list[BaseTool] = [
     search_columns,
     read_cells,
@@ -90,6 +83,28 @@ TOOLS: list[BaseTool] = [
     add_lookup_columns,
     create_chart,
 ]
+
+# Stopping one of these midway may leave the workbook partly modified.
+WRITE_TOOLS = {"write_cell", "add_lookup_columns", "create_chart"}
+
+# Results given to requested tool calls that were deliberately not run.
+SKIPPED_AFTER_PARTIAL_CHANGE = {
+    "status": "skipped",
+    "reason": "skipped_after_partial_change",
+    "message": (
+        "Not run: an earlier action in this response may have left the "
+        "workbook partly modified. Do not retry it or change anything else "
+        "until the user has checked the workbook and asks again."
+    ),
+}
+SKIPPED_AFTER_CANCELLATION = {
+    "status": "skipped",
+    "reason": "skipped_after_cancellation",
+    "message": (
+        "Not run: the user stopped the response with Ctrl+C. Do not run it "
+        "unless the user asks again."
+    ),
+}
 
 @lru_cache(maxsize=None)
 def get_rate_limiter(max_rpm: int) -> InMemoryRateLimiter | None:
@@ -178,31 +193,8 @@ def build_llm() -> BaseChatModel:
     )
 
 
-def awaiting_confirmation(messages: Sequence[AnyMessage]) -> dict | None:
-    """The result, if any, that stops this response until the user answers.
-
-    Looks only at the tool results of the latest AIMessage, so the next user
-    turn starts with tools again.
-    """
-
-    for message in reversed(messages):
-        if not isinstance(message, ToolMessage):
-            return None
-
-        try:
-            result = json.loads(str(message.content))
-        except ValueError:
-            continue
-
-        if isinstance(result, dict) and result.get("needs_user_confirmation"):
-            return result
-
-    return None
-
-
 def make_agent_node(
     model: Any,
-    reply_model: Any,
     environment_provider: Callable[[], ExcelEnvironment],
 ) -> Callable[..., dict[str, Any]]:
     """Create the node that asks the model what to do next."""
@@ -213,28 +205,10 @@ def make_agent_node(
         environment = environment_provider()
         system_prompt = build_system_prompt(environment)
 
-        mismatch = awaiting_confirmation(state["messages"])
-
-        if mismatch is not None:
-            system_prompt += CONFIRM_COLUMN_INSTRUCTION
-
         messages = [
             SystemMessage(content=system_prompt),
             *state["messages"],
         ]
-
-        if mismatch is not None:
-            # No tools are bound, so this reply cannot act. Should the model
-            # still request one, or say nothing, the question is asked here.
-            response = reply_model.invoke(messages)
-
-            if getattr(response, "tool_calls", None) or not response.text.strip():
-                response = AIMessage(content=(
-                    f"{describe_header_change(mismatch)} Nothing was changed. "
-                    "Is that the column you want me to use?"
-                ))
-
-            return {"messages": [response]}
 
         response = model.invoke(messages)
 
@@ -256,26 +230,110 @@ def make_agent_node(
     return agent_node
 
 
-def pending_tool_calls(messages: Sequence[AnyMessage]) -> list[dict[str, Any]]:
-    """Tool calls in the latest AIMessage that have no ToolMessage yet."""
+def latest_tool_calls(
+    messages: Sequence[AnyMessage],
+) -> tuple[list[dict[str, Any]], list[ToolMessage]]:
+    """The latest AIMessage's unanswered tool calls, and its results so far."""
 
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
 
         if isinstance(message, AIMessage):
-            answered = {
-                later.tool_call_id
+            results = [
+                later
                 for later in messages[index + 1:]
                 if isinstance(later, ToolMessage)
-            }
+            ]
+            answered = {result.tool_call_id for result in results}
 
-            return [
+            pending = [
                 dict(call)
                 for call in message.tool_calls
                 if call["id"] not in answered
             ]
+            return pending, results
 
-    return []
+    return [], []
+
+
+def pending_tool_calls(messages: Sequence[AnyMessage]) -> list[dict[str, Any]]:
+    """Tool calls in the latest AIMessage that have no ToolMessage yet."""
+
+    return latest_tool_calls(messages)[0]
+
+
+def may_be_modified(message: ToolMessage) -> bool:
+    """Whether a tool reported that it may have left a partial change."""
+
+    try:
+        result = json.loads(str(message.content))
+    except ValueError:
+        return False
+
+    return isinstance(result, dict) and result.get("workbook_may_be_modified") is True
+
+
+def tool_result(call: dict[str, Any], result: dict[str, Any]) -> ToolMessage:
+    """Answer a tool call without running it."""
+
+    return ToolMessage(
+        content=json.dumps(result), name=call["name"], tool_call_id=call["id"]
+    )
+
+
+def stop_turn(
+    graph: CompiledStateGraph, config: RunnableConfig, *, at_approval: bool
+) -> list[ToolMessage]:
+    """Close a turn the user stopped with Ctrl+C, without running anything.
+
+    Every unanswered tool call gets a result, so the conversation stays valid
+    for the next turn. The first one was waiting for approval or running; the
+    rest had not started. Returns the results that were added.
+    """
+
+    messages = graph.get_state(config).values.get("messages", [])
+    pending, results = latest_tool_calls(messages)
+
+    if not pending and not results:
+        return []
+
+    closing = []
+
+    if pending:
+        first, *rest = pending
+
+        if at_approval:
+            outcome: dict[str, Any] = {
+                "status": "cancelled",
+                "reason": "overwrite_rejected",
+                "message": DECLINED_MESSAGE,
+            }
+        else:
+            outcome = {
+                "status": "cancelled",
+                "reason": "interrupted",
+                "message": (
+                    "The user pressed Ctrl+C while this was running, so it "
+                    "is not known whether it finished. Do not retry it "
+                    "unless the user asks again."
+                ),
+                "workbook_may_be_modified": first["name"] in WRITE_TOOLS,
+            }
+
+        closing = [
+            tool_result(first, outcome),
+            *(tool_result(call, SKIPPED_AFTER_CANCELLATION) for call in rest),
+        ]
+
+    # A step that had just finished may not be checkpointed yet, and
+    # update_state would drop it, so its messages are written again.
+    # add_messages replaces the ones it already has instead of repeating them.
+    start = max(i for i, m in enumerate(messages) if isinstance(m, AIMessage))
+    graph.update_state(
+        config, {"messages": [*messages[start:], *closing]}, as_node="tools"
+    )
+
+    return closing
 
 
 def make_tools_node(tool_node: ToolNode) -> Callable[..., Any]:
@@ -295,22 +353,25 @@ def make_tools_node(tool_node: ToolNode) -> Callable[..., Any]:
     the call that is waiting for approval, and each approval belongs to
     exactly one call. It also means a later call sees the workbook as the
     earlier calls left it (e.g. a second chart is placed below the first).
+
+    If a call may have left the workbook partly modified, the calls after it
+    are answered as skipped instead of being run on top of it.
     """
 
     def tools(state: AgentState, config: RunnableConfig) -> Any:
         """Run the first tool call that has no result yet."""
 
-        call = pending_tool_calls(state["messages"])[0]
+        pending, results = latest_tool_calls(state["messages"])
 
-        # Later calls of the same message must not act or ask for approval.
-        if awaiting_confirmation(state["messages"]) is not None:
-            return {"messages": [ToolMessage(
-                content=json.dumps(SKIPPED_RESULT),
-                name=call["name"],
-                tool_call_id=call["id"],
-            )]}
+        if any(may_be_modified(result) for result in results):
+            return {
+                "messages": [
+                    tool_result(call, SKIPPED_AFTER_PARTIAL_CHANGE)
+                    for call in pending
+                ]
+            }
 
-        single_call = AIMessage(content="", tool_calls=[call])
+        single_call = AIMessage(content="", tool_calls=[pending[0]])
 
         return tool_node.invoke({"messages": [single_call]}, config)
 
@@ -340,9 +401,7 @@ def build_graph(
 
     builder.add_node(
         "agent",
-        make_agent_node(
-            chat_model.bind_tools(tool_list), chat_model, environment_provider
-        ),
+        make_agent_node(chat_model.bind_tools(tool_list), environment_provider),
     )
     builder.add_node("tools", make_tools_node(ToolNode(tool_list)))
 

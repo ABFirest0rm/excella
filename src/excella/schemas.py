@@ -159,7 +159,7 @@ class AddLookupColumnsArgs(BaseModel):
         return value
 
 class CreateChartArgs(BaseModel):
-    """Arguments for approval-gated native Excel chart creation.
+    """Arguments for native Excel chart creation.
 
     The model supplies only these planning arguments. Excella derives
     the data range, placement and title itself, so the model never
@@ -236,7 +236,7 @@ class CreateChartArgs(BaseModel):
 
 
 class ChartPlan(BaseModel):
-    """Internal chart proposal: computed by Excella, shown for approval.
+    """Internal chart plan, computed by Excella.
 
     Never part of a tool schema, so the model cannot supply or edit it.
     """
@@ -249,8 +249,7 @@ class ChartPlan(BaseModel):
     start_row: int = Field(ge=2, le=2)
     end_row: int = Field(ge=2, le=1048576)
 
-    # Shown in the approval so the user can spot a header or totals row
-    # inside the charted range. Rows are never silently excluded.
+    # Rechecked before drawing. Rows are never silently excluded.
     first_category: str
     last_category: str
 

@@ -1,8 +1,6 @@
 import xlwings as xw
 from langchain_core.tools import tool
 
-from langgraph.errors import GraphInterrupt
-from langgraph.func import task
 
 from excella.tools.cells import fill_column_range
 from excella.tools.aggregations import column_letter, validate_column_header
@@ -424,32 +422,6 @@ execute_lookup.handle_validation_error = (
     lambda exc: f"Invalid lookup arguments: {exc}"
 )
 
-# A header renamed after approval changes what a column means, so only the
-# user may say whether to go on. The graph enforces this flag.
-CONFIRM_MESSAGE = (
-    "A column header changed while approval was pending, so nothing was "
-    "changed. The user did not decline. Do not search, replan or retry until "
-    "the user confirms which column they mean."
-)
-
-
-def describe_header_change(result: dict) -> str:
-    """One sentence naming the old and current header of a mismatch result."""
-
-    actual = result.get("actual_header")
-    now = (
-        "is now empty"
-        if actual in (None, "")
-        else f'now reads "{actual}"'
-    )
-
-    return (
-        f"The header in {result['sheet_name']} column "
-        f"{column_letter(result['column_index'])} was "
-        f'"{result["expected_header"]}" and {now}.'
-    )
-
-
 def prepare_enrichment(request: dict) -> dict:
     """Validate the live source and destination key and build the formulas.
 
@@ -598,7 +570,7 @@ def prepare_enrichment(request: dict) -> dict:
         "status": "ready",
         "headers": output_headers,
         "formulas": formulas,
-        # Shown in the approval, so a renamed column is recognisable.
+        # Kept with the undo history, so a redo can check the headers.
         "sources": {
             "key": column(sheet.name, key_column_index, expected_key_header),
             "match": column(
@@ -614,18 +586,6 @@ def prepare_enrichment(request: dict) -> dict:
             ],
         },
     }
-
-
-@task
-def prepare_enrichment_task(request: dict) -> dict:
-    """``prepare_enrichment``, checkpointed like chart planning.
-
-    A tool body runs again from the top when the user answers. The saved
-    result means nothing live is read before the answer is known, so a
-    rejection can never be reported as stale data.
-    """
-
-    return prepare_enrichment(request)
 
 
 @tool(args_schema=AddLookupColumnsArgs)
@@ -646,7 +606,6 @@ def add_lookup_columns(
     destination key column.
 
     New columns are appended without overwriting existing data.
-    Requires user approval before writing.
 
     Optional headers override the source return column names.
     """
@@ -664,47 +623,28 @@ def add_lookup_columns(
             "search_mode": search_mode,
         }
 
-        # 1. Plan once; the result is reused when the tool resumes.
-        planned = prepare_enrichment_task(request).result()
+        planned = prepare_enrichment(request)
 
         if planned["status"] != "ready":
             return planned
 
-        # 2. After approval, the same checks run again on live data.
         def revalidate() -> dict | None:
             current = prepare_enrichment(request)
-
-            if (
-                current["status"] == "header_mismatch"
-                or current.get("reason") == "destination_header_mismatch"
-            ):
-                return {
-                    **current,
-                    "needs_user_confirmation": True,
-                    "message": CONFIRM_MESSAGE,
-                }
-
             if current["status"] != "ready":
                 return current
-
             if current != planned:
                 return {"status": "error", "reason": "stale_plan"}
-
             return None
 
-        # 3. Delegate placement, approval and writing.
         return fill_column_range(
             workbook_id=destination_workbook_id,
             sheet_name=destination_sheet_name,
             key_column_index=key_column_index,
             headers=planned["headers"],
             formulas=planned["formulas"],
-            revalidate=revalidate,
             sources=planned["sources"],
+            revalidate=revalidate,
         )
-
-    except GraphInterrupt:
-        raise
 
     except Exception as exc:
         return {

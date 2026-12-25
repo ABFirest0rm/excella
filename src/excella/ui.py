@@ -26,7 +26,6 @@ from rich.text import Text
 from rich.theme import Theme
 
 from excella.banner import LOGO_GREEN, is_modern_terminal
-from excella.tools.aggregations import column_letter
 
 # One Excel green, taken from the logo, used for every accent.
 ACCENT = "#{:02X}{:02X}{:02X}".format(*LOGO_GREEN)
@@ -249,90 +248,8 @@ def _overwrite_details(request: dict) -> None:
     _line("The existing content will be replaced.", style="warning")
 
 
-def _chart_details(request: dict) -> None:
-    _field("Workbook", request["workbook_id"])
-    _field("Source", request["source_sheet"])
-    _field("Destination", request["destination_sheet"])
-    _field("Placement", request["address"])
-    _field("Type", request["chart_type"])
-    _field("Title", request["chart_title"])
-
-    start = request["start_row"]
-    end = request["end_row"]
-    category = column_letter(request["category_column"])
-
-    _line()
-    _line(
-        f"Categories: {clean(request['category'])} "
-        f"({category}{start}:{category}{end}, "
-        f"{request['point_count']} rows)",
-        exact=True,
-    )
-    _line(f"  First: {clean(request['first_category'])}", exact=True)
-    _line(f"  Last:  {clean(request['last_category'])}", exact=True)
-    _line(
-        "Check that the last row isn't a total.",
-        style="warning",
-    )
-
-    _line()
-    _line("Series:", style="heading")
-
-    for header, index in zip(request["series"], request["series_columns"]):
-        column = column_letter(index)
-        _line(f"  {clean(header)} ({column}{start}:{column}{end})", exact=True)
-
-    _line()
-
-    if request["will_create_sheet"]:
-        _line("A new worksheet will be created.")
-        _line("The worksheet may remain if chart creation fails.", style="warning")
-
-    _line("Existing cell values will not be overwritten.")
-    _line("The chart will remain linked to its source data.")
-
-
-def _column_fill_details(request: dict) -> None:
-    _field("Workbook", request["workbook_id"])
-    _field("Worksheet", request["sheet_name"])
-    _field("Range", request["address"])
-    _field("Cells", request["cell_count"])
-    _field("Overwrite", "No")
-
-    sources = request.get("sources")
-
-    if sources:
-        def described(column: dict) -> str:
-            return (
-                f'{column["header"]} '
-                f'({column["sheet_name"]}, column {column["column"]})'
-            )
-
-        _line()
-        _field("Key column", described(sources["key"]))
-        _field("Matched to", described(sources["match"]))
-
-        for column in sources["returns"]:
-            _field("Returns", described(column))
-
-    _line()
-    _line("Proposed columns:", style="heading")
-
-    for header, formula in zip(request["headers"], request["formulas"]):
-        _line(f"  {clean(header)}", exact=True)
-        _line(f"    {clean(formula)}", style="accent", exact=True)
-
-    _line()
-    _line("Existing cells will not be overwritten.")
-    _line("New data cells will use General number formatting.")
-    _line("New headers inherit adjacent formatting using the clipboard.")
-    _line("New columns will be auto-fitted.")
-
-
 _APPROVALS = {
     "overwrite_approval": ("Overwrite a cell", _overwrite_details),
-    "chart_creation_approval": ("Create native Excel chart", _chart_details),
-    "column_range_fill_approval": ("Append formula columns", _column_fill_details),
 }
 
 
@@ -370,15 +287,13 @@ _TOOL_MESSAGES = {
     "execute_calculation": "Calculating…",
     "plan_lookup": "Checking the lookup…",
     "execute_lookup": "Getting your answer…",
-    "create_chart": "Preparing your chart…",
+    "create_chart": "Creating your chart…",
     "write_cell": "Preparing your change…",
-    "add_lookup_columns": "Preparing your new columns…",
+    "add_lookup_columns": "Adding your columns…",
 }
 
 _APPROVED_MESSAGES = {
-    "create_chart": "Creating your chart…",
     "write_cell": "Applying your change…",
-    "add_lookup_columns": "Adding your columns…",
 }
 
 

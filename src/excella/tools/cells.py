@@ -69,7 +69,6 @@ def inspect_cell(
         "ignored_reason": ignored_write_reason(cell),
     }
 
-@task
 def inspect_range(
     workbook_id: str,
     sheet_name: str,
@@ -223,17 +222,15 @@ def fill_column_range(
     key_column_index: int,
     headers: list[str],
     formulas: list[str],
-    revalidate: Callable[[], dict | None] | None = None,
     sources: dict | None = None,
+    revalidate: Callable[[], dict | None] | None = None,
 ) -> dict:
     """Append headers and independent scalar formula columns.
 
     Each formula is the A1-style seed formula for row 2.
-    Requires one approval for the complete rectangle.
+    Only empty cells are filled, so no approval is needed.
 
-    ``revalidate`` rechecks the caller's live inputs. It runs only after the
-    user approves and returns an error result if they changed.
-    ``sources`` names the columns being read, for the approval preview.
+    ``sources`` names the columns being read, so a redo can check them.
     """
 
     if not formulas:
@@ -272,70 +269,24 @@ def fill_column_range(
     change = None
 
     try:
-        # 1. Find and checkpoint the destination.
+        # 1. Find an empty destination.
         original = inspect_range(
             workbook_id,
             sheet_name,
             key_column_index,
             len(formulas),
-        ).result()
+        )
 
         if original["status"] != "success":
             return original
 
-        # 2. Request one approval.
-        decision = interrupt({
-            "type": "column_range_fill_approval",
-            "workbook_id": workbook_id,
-            "sheet_name": sheet_name,
-            "address": original["address"],
-            "cell_count": original["cell_count"],
-            "headers": headers,
-            "formulas": formulas,
-            "will_overwrite": False,
-            "sources": sources,
-        })
-
-        if decision is not True:
-            return {
-                "status": "cancelled",
-                "reason": "write_rejected",
-                "message": DECLINED_MESSAGE,
-            }
-
-        # Approved: recheck the live source before touching anything.
-        if revalidate is not None:
-            problem = revalidate()
-
-            if problem is not None:
-                # The caller's own message, if any, takes precedence.
-                return {"message": CHANGED_MESSAGE, **problem}
-
-        # 3. Resolve the original destination.
+        # 2. Resolve the destination.
         pid, workbook_name = workbook_id.split(":", 1)
 
         app = xw.apps[int(pid)]
         workbook = app.books[workbook_name]
         sheet = workbook.sheets[sheet_name]
-
         target = sheet.range(original["address"])
-        counta = app.api.WorksheetFunction.CountA
-
-        # 4. Revalidate the approved rectangle.
-        if (
-            target.shape != tuple(original["shape"])
-            or counta(target.api) > 0
-            or target.api.MergeCells is not False
-            or target.api.HasSpill is not False
-            or sheet.api.FilterMode
-            or sheet.api.ProtectContents
-            or sheet.api.ListObjects.Count > 0
-        ):
-            return {
-                "status": "cancelled",
-                "reason": "destination_changed",
-                "message": CHANGED_MESSAGE,
-            }
 
         start_column = original["start_column"]
         end_column = original["end_column"]
@@ -346,13 +297,31 @@ def fill_column_range(
             (end_row, end_column),
         )
 
-        # 5. Write all headers in one assignment.
+        # 3. Write all headers in one assignment.
         header_range = sheet.range(
             (1, start_column),
             (1, end_column),
         )
 
         change = record_column_fill(workbook_id, sheet, target.address, sources)
+
+        # Snapshotting and source validation take time. Check the original
+        # rectangle again before writing, without selecting a new destination.
+        if revalidate is not None:
+            problem = revalidate()
+            if problem is not None:
+                return problem
+
+        current = inspect_range(
+            workbook_id, sheet_name, key_column_index, len(formulas),
+        )
+        if current != original:
+            return {
+                "status": "cancelled",
+                "reason": "destination_changed",
+                "message": "The destination changed before writing. Nothing was written.",
+            }
+
         write_attempted = True
 
         # Apostrophe prefix preserves literal header text.
@@ -360,7 +329,7 @@ def fill_column_range(
             tuple("'" + header for header in headers),
         )
 
-        # 6. Fill each output column.
+        # 4. Fill each output column.
         data_range.number_format = "General"
 
         for offset, formula in enumerate(formulas):
@@ -373,7 +342,7 @@ def fill_column_range(
 
             formula_range.formula2 = formula
 
-        # 7. Calculate and verify.
+        # 5. Calculate and verify.
         sheet.api.Calculate()
 
         actual_headers = header_range.options(ndim=2).value[0]
@@ -434,9 +403,6 @@ def fill_column_range(
             "formatting_warning": formatting_warning,
         }
 
-    except GraphInterrupt:
-        raise
-
     except Exception as exc:
         return {
             "status": "error",
@@ -471,6 +437,7 @@ def write_cell(
         return {"status": "error", "reason": "empty_input"}
 
     change = None
+    write_attempted = False
 
     try:
         # The tool body runs again when the user answers. Nothing live is
@@ -560,7 +527,7 @@ def write_cell(
         app = xw.apps[int(pid)]
         workbook = app.books[workbook_name]
         sheet = workbook.sheets[sheet_name]
-        cell = sheet.range(cell_address)
+        cell = sheet.range(address)
 
         # Verify that the cell has not changed since inspection.
         if (
@@ -598,6 +565,7 @@ def write_cell(
                     ),
                 }
 
+            write_attempted = True
             if isinstance(value, str) and value.startswith("="):
                 cell.formula = value
             else:
@@ -632,6 +600,7 @@ def write_cell(
             "status": "error",
             "reason": "excel_operation_failed",
             "error": str(exc),
+            "workbook_may_be_modified": write_attempted,
         }
 
     finally:

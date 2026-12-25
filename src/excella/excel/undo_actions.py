@@ -337,7 +337,7 @@ def _require_editable(sheet, target) -> None:
 
 
 def _require_sources(book, sources: dict | None) -> None:
-    """Redone formulas must still read the columns they were approved for."""
+    """Redone formulas must still read the columns they were written for."""
 
     if not sources:
         return
@@ -560,9 +560,9 @@ def record_chart(
     details: dict,
     redraw: Callable[[], dict],
 ) -> None:
-    """``redraw()`` revalidates and draws the approved chart again.
+    """``redraw()`` rechecks the workbook and draws the same chart again.
 
-    ``details`` is the approved plan; it only counts towards the size budget.
+    ``details`` is the chart plan; it only counts towards the size budget.
     """
 
     try:

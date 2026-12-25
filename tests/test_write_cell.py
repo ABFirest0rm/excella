@@ -15,9 +15,11 @@ from langgraph.types import Command
 
 import excella.tools.cells as cells
 from excella.tools.cells import CHANGED_MESSAGE, DECLINED_MESSAGE, write_cell
+from excella.graph import stop_turn
 from fakes import (
     FakeApp,
     FakeBook,
+    FakeCell,
     FakeSheet,
     FakeXlwings,
     last_tool_result,
@@ -119,6 +121,27 @@ def test_change_during_approval_cancels_write(fake_sheet):
     assert fake_sheet.values[(2, 2)] == 70000
 
 
+def test_write_uses_the_cell_address_shown_in_approval(fake_sheet, monkeypatch):
+    original_range = fake_sheet.range
+    named_address = "B2"
+
+    def resolve(address, end=None):
+        return original_range(named_address if address == "NamedCell" else address, end)
+
+    monkeypatch.setattr(fake_sheet, "range", resolve)
+    graph, config, state = run_tool_in_agent_graph(
+        write_cell, write_args("1:B.xlsx", "NamedCell", 99), thread_id=thread()
+    )
+    assert state["__interrupt__"][0].value["address"] == "B2"
+    fake_sheet.values[(3, 2)] = 56000
+    named_address = "B3"
+    result = last_tool_result(graph.invoke(Command(resume=True), config))
+
+    assert result["status"] == "success"
+    assert fake_sheet.values[(2, 2)] == 99
+    assert fake_sheet.values[(3, 2)] == 56000
+
+
 @pytest.mark.parametrize("decision", [False, "y"])
 def test_rejection_needs_no_live_excel(fake_sheet, monkeypatch, decision):
     graph, config, _ = run_tool_in_agent_graph(
@@ -153,6 +176,23 @@ def test_missing_worksheet_is_reported_not_raised(fake_sheet):
     )
 
     assert last_tool_result(state)["reason"] == "excel_operation_failed"
+
+
+def test_write_failure_after_assignment_warns_of_possible_changes(fake_sheet, monkeypatch):
+    original = FakeCell.value
+
+    def fail_after_write(cell, value):
+        original.fset(cell, value)
+        raise RuntimeError("Excel lost connection after the assignment")
+
+    monkeypatch.setattr(FakeCell, "value", original.setter(fail_after_write))
+    _, _, state = run_tool_in_agent_graph(
+        write_cell, write_args("1:B.xlsx", "B3", 99), thread_id=thread()
+    )
+    result = last_tool_result(state)
+    assert result["status"] == "error"
+    assert result["workbook_may_be_modified"] is True
+    assert fake_sheet.writes == [(3, 2, 99)]
 
 
 # -- live Excel ---------------------------------------------------------------------
@@ -223,3 +263,22 @@ def test_live_missing_sheet_reports_failure(sales_2026_book):
     result = last_tool_result(state)
     assert result["status"] == "error"
     assert result["reason"] == "excel_operation_failed"
+
+
+def test_description_matches_its_behaviour():
+    assert "Refuses" not in write_cell.description
+    assert "approval" in write_cell.description
+
+
+def test_stopping_at_the_real_approval_closes_the_call(fake_sheet):
+    graph, config, state = run_tool_in_agent_graph(
+        write_cell, write_args("1:B.xlsx", "B2", 99), thread_id=thread()
+    )
+    assert "__interrupt__" in state
+
+    stop_turn(graph, config, at_approval=True)
+
+    snapshot = graph.get_state(config)
+    assert last_tool_result(snapshot.values)["reason"] == "overwrite_rejected"
+    assert not any(task.interrupts for task in snapshot.tasks)
+    assert fake_sheet.writes == []

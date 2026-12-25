@@ -9,6 +9,7 @@ covered by tests/test_execute_lookup.py (marked ``excel``).
 import pytest
 
 import excella.tools.lookups as lookups
+from excella.tools import cells
 from excella.tools.lookups import execute_lookup, plan_lookup
 from fakes import FakeApp, FakeBook, FakeSheet, FakeXlwings
 
@@ -78,6 +79,99 @@ def make_plan(**changes):
     plan = plan_lookup.invoke(plan_args(**changes))
     assert plan["status"] == "ready", plan
     return plan
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_append_revalidates_source_before_writing(excel, monkeypatch, changed):
+    plan = make_plan()
+
+    def fill(**kwargs):
+        if changed:
+            excel["catalogue"].values[(1, 3)] = "Renamed"
+        problem = kwargs["revalidate"]()
+        return problem if problem is not None else {"status": "success"}
+
+    monkeypatch.setattr(lookups, "fill_column_range", fill)
+    result = lookups.add_lookup_columns.invoke({
+        "plan": plan, "destination_workbook_id": SALES_ID,
+        "destination_sheet_name": "Sales", "key_column_index": 2,
+        "expected_key_header": "Product ID",
+    })
+    assert result["status"] == ("header_mismatch" if changed else "success")
+
+
+def test_append_stops_when_the_plan_changes_just_before_writing(excel, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    writes = []
+
+    class Range:
+        """Records every attempt to change a cell."""
+
+        address = "$C$1:$C$2"
+
+        @property
+        def api(self):
+            return self
+
+        def __setattr__(self, name, value):
+            writes.append(name)
+
+    # The second plan is still valid, but its formulas are different.
+    prepare, plans = lookups.prepare_enrichment, []
+
+    def changing(request):
+        result = prepare(request)
+        assert result["status"] == "ready"
+        plans.append(result)
+        return result if len(plans) == 1 else {**result, "formulas": ["=CHANGED"]}
+
+    monkeypatch.setattr(lookups, "prepare_enrichment", changing)
+    monkeypatch.setattr(cells, "inspect_range", lambda *args: {
+        "status": "success", "address": Range.address, "shape": (2, 1),
+        "start_column": 3, "end_column": 3, "end_row": 2, "cell_count": 2,
+    })
+    book = FakeBook("Sales.xlsx", [])
+    book.sheets["Sales"] = SimpleNamespace(range=lambda *args: Range())
+    monkeypatch.setattr(cells, "xw", FakeXlwings([FakeApp(PID, [book])]))
+    change = Mock()
+    monkeypatch.setattr(cells, "record_column_fill", Mock(return_value=change))
+
+    result = lookups.add_lookup_columns.invoke({
+        "plan": make_plan(), "destination_workbook_id": SALES_ID,
+        "destination_sheet_name": "Sales", "key_column_index": 2,
+        "expected_key_header": "Product ID",
+    })
+
+    assert result == {"status": "error", "reason": "stale_plan"}
+    assert len(plans) == 2
+    assert writes == []
+    change.succeeded.assert_not_called()
+
+
+def test_append_rejects_destination_changed_after_snapshot(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    original = {"status": "success", "address": "$C$1:$C$2", "shape": (2, 1),
+                "start_column": 3, "end_column": 3, "end_row": 2, "cell_count": 2}
+    inspect = Mock(side_effect=[original, {"status": "error", "reason": "destination_occupied"}])
+    monkeypatch.setattr(cells, "inspect_range", inspect)
+    target = SimpleNamespace(address=original["address"])
+    sheet = SimpleNamespace(range=Mock(return_value=target))
+    book = FakeBook("Sales.xlsx", [])
+    book.sheets["Sales"] = sheet
+    monkeypatch.setattr(cells, "xw", FakeXlwings([FakeApp(PID, [book])]))
+    change = Mock()
+    monkeypatch.setattr(cells, "record_column_fill", Mock(return_value=change))
+
+    result = cells.fill_column_range(SALES_ID, "Sales", 2, ["Price"], ["=1"])
+
+    assert result["reason"] == "destination_changed"
+    assert inspect.call_count == 2
+    change.succeeded.assert_not_called()
+    change.finish.assert_called_once()
 
 
 def run(plan, **changes):

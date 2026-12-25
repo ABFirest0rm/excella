@@ -11,7 +11,7 @@ import threading
 import pytest
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
-from langgraph.types import interrupt
+from langgraph.types import StateSnapshot, interrupt
 from rich.console import Console
 
 from excella import cli, ui
@@ -28,6 +28,7 @@ def screen(monkeypatch):
     """Capture output from a console that behaves like a colour terminal."""
 
     buffer = io.StringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setattr(ui, "console", Console(
         file=buffer, theme=ui.THEME, width=100, force_terminal=True,
         color_system=None, markup=False, emoji=False, highlight=False,
@@ -146,6 +147,9 @@ def test_failure_while_working_clears_spinner(monkeypatch, screen, error):
             assert animating()
             raise error
 
+        def get_state(self, config):
+            return StateSnapshot({}, (), config, None, None, None, (), ())
+
     with pytest.raises(error):
         cli.run_turn(Exploding(), {}, {"configurable": {}}, None)
 
@@ -159,7 +163,9 @@ def test_failure_while_working_clears_spinner(monkeypatch, screen, error):
 def test_normal_mode_keeps_safety_warnings(monkeypatch, screen, value, expected):
     run(monkeypatch, [("write_cell", {"value": value})], ["y"])
 
-    assert expected in screen.getvalue()
+    assert expected in " ".join(screen.getvalue().split())
+    if value == "partial":
+        assert "not applied" not in screen.getvalue()
 
 
 def test_rejection_is_not_reported_as_a_failure(monkeypatch, screen):
@@ -203,12 +209,10 @@ def test_clean_escapes_control_characters_only(raw, shown):
 
 def test_approval_sanitises_display_but_not_the_request(screen):
     request = {
-        "type": "chart_creation_approval", "workbook_id": "1:B\x1b]0;x\x07",
-        "source_sheet": "S", "destination_sheet": "S", "address": "$E$2:$L$17",
-        "chart_type": "line", "chart_title": "[bold]T[/bold] :smile:",
-        "start_row": 2, "end_row": 4, "category": "Month", "category_column": 1,
-        "point_count": 3, "first_category": "Jan", "last_category": "To\ntal\x1b[31m",
-        "series": ["Sa\x00les"], "series_columns": [2], "will_create_sheet": True,
+        "type": "overwrite_approval", "workbook_id": "1:B\x1b]0;x\x07",
+        "sheet_name": "[bold]T[/bold] :smile:", "address": "E14",
+        "existing_value": "To\ntal\x1b[31m", "existing_formula": "To\ntal\x1b[31m",
+        "proposed_value": "Sa\x00les",
     }
     original = dict(request)
 
@@ -216,9 +220,8 @@ def test_approval_sanitises_display_but_not_the_request(screen):
     output = screen.getvalue()
 
     assert "\x1b" not in output and "\x07" not in output and "\x00" not in output
-    assert "Last:  To\\ntal\\x1b[31m" in output
+    assert "To\\ntal\\x1b[31m" in output
     assert "[bold]T[/bold] :smile:" in output  # no markup or emoji parsing
-    assert "The worksheet may remain if chart creation fails." in output
     assert request == original
 
 
@@ -250,16 +253,12 @@ def test_overwrite_distinguishes_values_from_formulas(
 def test_long_formulas_are_not_broken_by_line_wrapping(screen):
     formula = "=XLOOKUP($A2," + "'Product Catalogue'!$A$2:$A$500," * 5 + '"")'
     ui.print_approval_request({
-        "type": "column_range_fill_approval", "workbook_id": "1:Book1",
-        "sheet_name": "Sales", "address": "$D$1:$D$9", "cell_count": 9,
-        "headers": ["Name"], "formulas": [formula],
+        "type": "overwrite_approval", "workbook_id": "1:Book1",
+        "sheet_name": "Sales", "address": "D2", "existing_value": 5.0,
+        "existing_formula": "5", "proposed_value": formula,
     })
-    output = screen.getvalue()
 
-    assert formula in output
-    for text in ("Overwrite:", "Existing cells will not be overwritten.",
-                 "General number formatting", "clipboard", "auto-fitted"):
-        assert text in output
+    assert formula in screen.getvalue()
 
 
 def test_markdown_keeps_spreadsheet_text(screen):

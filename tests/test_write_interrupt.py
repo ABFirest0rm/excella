@@ -9,10 +9,17 @@ cell changed while approval was pending).
 import itertools
 
 import pytest
+from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
+from excella import cli
+from excella.graph import build_graph
+from excella.schemas import ExcelEnvironment
 from excella.tools.cells import CHANGED_MESSAGE, DECLINED_MESSAGE, write_cell
-from fakes import last_tool_result, run_tool_in_agent_graph
+from fakes import (
+    ScriptedChatModel, answer, last_tool_result, multi_tool_call,
+    run_tool_in_agent_graph,
+)
 
 
 pytestmark = pytest.mark.excel
@@ -149,3 +156,46 @@ def test_approval_after_the_target_disappeared_is_an_error(occupied, disturb):
 
     result = last_tool_result(state)
     assert (result["status"], result["reason"]) == ("error", "excel_operation_failed")
+
+
+def test_ctrl_c_leaves_the_cell_and_the_next_overwrite_works(occupied, monkeypatch):
+    sheet, workbook_id = occupied
+
+    def overwrite(value):
+        return ("write_cell", {
+            "workbook_id": workbook_id, "sheet_name": "Sales_2026",
+            "cell_address": "E14", "value": value,
+        })
+
+    later = ("write_cell", {
+        "workbook_id": workbook_id, "sheet_name": "Sales_2026",
+        "cell_address": "H20", "value": "later",
+    })
+    model = ScriptedChatModel(script=[
+        multi_tool_call(overwrite("=MAX(E2:E13)"), later),
+        multi_tool_call(overwrite("=MIN(E2:E13)")),
+        answer("Done."),
+    ])
+    graph = build_graph(model, [write_cell],
+                        environment_provider=lambda: ExcelEnvironment())
+    config = {"configurable": {"thread_id": f"hitl-{next(_threads)}"}}
+    replies = iter([KeyboardInterrupt(), "y"])
+
+    def fake_input(_):
+        reply = next(replies)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    monkeypatch.setattr("builtins.input", fake_input)
+
+    with pytest.raises(KeyboardInterrupt):
+        cli.run_turn(graph, {"messages": [HumanMessage("max")]}, config, None)
+
+    assert sheet.range("E14").formula == "=SUM(E2:E13)"
+    assert sheet.range("H20").value is None
+
+    cli.run_turn(graph, {"messages": [HumanMessage("min")]}, config, None)
+
+    assert sheet.range("E14").formula == "=MIN(E2:E13)"
+    assert sheet.range("H20").value is None
