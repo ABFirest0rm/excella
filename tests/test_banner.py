@@ -73,6 +73,14 @@ def test_no_unimplemented_safety_claims():
     assert "overwrites need your approval" in text
 
 
+def test_commands_line_lists_commands_and_fits_80_columns():
+    last = render_banner(INFO).rstrip("\n").split("\n")[-1]
+
+    assert "/undo · /redo · /exit" in last
+    assert last.endswith("Ctrl+Z can't undo Excella's changes")
+    assert len(last) <= 80
+
+
 def test_plain_banner_layout():
     banner = render_banner(INFO)
 

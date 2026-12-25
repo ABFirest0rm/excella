@@ -28,11 +28,13 @@ from excella.tools.cells import write_cell
 from excella.tools.columns import search_columns
 from excella.tools.lookups import execute_lookup, plan_lookup, add_lookup_columns
 from excella.tools.charts import create_chart
+from excella.tools.reading import read_cells
 
 # Same list as excella.graph.tools. Not imported from graph.py because
 # importing it constructs the Gemini client and loads .env.
 TOOLS = [
     search_columns,
+    read_cells,
     plan_column_aggregation,
     write_cell,
     execute_calculation,

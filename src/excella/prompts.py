@@ -207,6 +207,13 @@ RESULT INTERPRETATION:
   result establishes which one applies.
 - Blank values alone do not justify additional tool calls.
 
+READING CELLS:
+- Use read_cells to see what a cell or small range contains now.
+- Never write to a cell, or use a formula, in order to read it.
+- A cell missing from a read_cells result is empty.
+- For totals and lookups, use the calculation and lookup tools
+  rather than reading rows and working them out yourself.
+
 CELL WRITING:
 - Use write_cell only for authorized modifications.
 - Empty cells may be written when the user requests a modification.

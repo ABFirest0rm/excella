@@ -24,6 +24,8 @@ from excella.schemas import (
 )
 from excella.tools.aggregations import validate_column_header
 from excella.excel.errors import is_excel_error
+from excella.excel.undo_actions import record_chart
+from excella.undo import history
 from langgraph.func import task
 from langgraph.types import interrupt
 from langgraph.errors import GraphInterrupt
@@ -863,7 +865,23 @@ def create_chart(
             }
 
         # 3. Revalidate against the live workbook and create.
-        return execute_chart_plan(plan)
+        history.begin("Creating a chart")
+        result = execute_chart_plan(plan)
+
+        if result["status"] == "success":
+            record_chart(
+                request.workbook_id,
+                request.sheet_name,
+                result,
+                planned,
+                lambda: execute_chart_plan(plan),
+            )
+        elif result.get("workbook_may_be_modified"):
+            history.invalidate("A chart failed after changing the workbook.")
+        else:
+            history.unchanged()
+
+        return result
 
     except GraphInterrupt:
         raise

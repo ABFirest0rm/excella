@@ -32,12 +32,15 @@ from excella.graph import DEFAULT_MODEL, get_graph, start_rate_limiter_clock
 from excella.instrumentation import TimingCallbackHandler
 from excella.ui import print_approval_request
 from excella.tools.lookups import describe_header_change
+from excella.undo import MAX_ENTRIES, UndoBlockedError, history
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import WordCompleter
 from prompt_toolkit.styles import Style
 
 SLASH_COMMANDS = {
+    "/undo": "Undo Excella's last change",
+    "/redo": "Redo the change just undone",
     "/exit": "Exit Excella",
 }
 
@@ -237,6 +240,68 @@ def run_turn(
         ui.print_elapsed(elapsed - waiting)
 
 
+def run_history_command(command: str) -> str | None:
+    """Handle /undo or /redo locally; the model is not called.
+
+    Returns a note for the model's next turn when the workbook changed. It
+    names sheets and cell addresses only, never workbook content.
+    """
+
+    action = command.lstrip("/")
+    history.take_notice()  # never ask about an entry that is no longer valid
+    step = history.undo if action == "undo" else history.redo
+    stack = history.undo_stack if action == "undo" else history.redo_stack
+    description = stack[-1].description if stack else ""
+
+    if action == "undo" and stack and stack[-1].confirm:
+        ui.print_warning(stack[-1].confirm())
+
+        try:
+            answer = input("Remove it? (y/n): ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+
+        if answer != "y":
+            ui.print_notice("Nothing was changed. The chart can still be undone.")
+            return None
+
+    try:
+        done = step()
+
+    except UndoBlockedError as exc:
+        ui.print_warning(f"Nothing was changed. {exc}")
+        return None
+
+    except KeyboardInterrupt:
+        ui.print_warning(
+            f"The {action} was interrupted. Check the workbook. "
+            "Undo history was cleared."
+        )
+        return f"[Excella: a /{action} was interrupted; recheck the workbook.]"
+
+    except Exception as exc:  # noqa: BLE001 - keep the REPL alive
+        ui.print_error(
+            f"The {action} did not finish. {exc}",
+            "Check the workbook. Undo history was cleared.",
+        )
+        return f"[Excella: a /{action} did not finish; recheck the workbook.]"
+
+    if done is None:
+        reason = f" {history.lost_reason}" if history.lost_reason else ""
+
+        if not reason and action == "undo" and history.evicted:
+            reason = f" Only the last {MAX_ENTRIES} changes are kept."
+        ui.print_notice(f"Nothing to {action}.{reason}")
+        return None
+
+    ui.print_notice(f"{action.title()} done: {done}")
+
+    return (
+        f"[Excella: the user ran /{action} on: {description}. "
+        "Read the workbook again before relying on earlier results.]"
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Excella interactive runner")
     parser.add_argument(
@@ -275,6 +340,8 @@ def main(argv: list[str] | None = None) -> None:
         style=PROMPT_STYLE,
     )
 
+    notes: list[str] = []  # tells the model what /undo and /redo changed
+
     while True:
         try:
             ui.console.print()
@@ -288,10 +355,21 @@ def main(argv: list[str] | None = None) -> None:
         if not user_input:
             continue
 
+        if user_input.lower() in ("/undo", "/redo"):
+            note = run_history_command(user_input.lower())
+
+            if note:
+                notes.append(note)
+
+            continue
+
+        content = "\n".join([*notes, user_input])
+        notes.clear()
+
         try:
             run_turn(
                 graph,
-                {"messages": [HumanMessage(content=user_input)]},
+                {"messages": [HumanMessage(content=content)]},
                 config,
                 timing,
                 debug=args.debug,
@@ -315,6 +393,12 @@ def main(argv: list[str] | None = None) -> None:
 
         except Exception as exc:  # noqa: BLE001 - keep the REPL alive
             ui.print_error(f"{type(exc).__name__}: {exc}")
+
+        finally:
+            lost = history.take_notice()
+
+            if lost:
+                ui.print_warning(f"Undo history was cleared. {lost}")
 
 
 if __name__ == "__main__":

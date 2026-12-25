@@ -164,6 +164,11 @@ class FakeCell:
         self.column = column
 
     @property
+    def api(self) -> Any:
+        # Just enough COM for the checks made before a write: an ordinary cell.
+        return SimpleNamespace(MergeCells=False, HasArray=False)
+
+    @property
     def value(self) -> Any:
         return self.sheet.values.get((self.row, self.column))
 
@@ -229,6 +234,7 @@ class FakeSheet:
         self.formulas: dict[tuple[int, int], str] = {}
         self.formula_results: dict[str, Any] = {}
         self.writes: list[tuple[int, int, Any]] = []
+        self.api = SimpleNamespace(ListObjects=SimpleNamespace(Count=0))
 
         for r, row in enumerate(rows or [], start=1):
             for c, value in enumerate(row, start=1):

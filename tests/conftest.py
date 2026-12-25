@@ -59,6 +59,17 @@ def pytest_collection_modifyitems(
             item.add_marker(skip_gemini)
 
 
+@pytest.fixture(autouse=True)
+def clean_undo_history() -> Iterator[None]:
+    """The undo history is module-wide; no test may see another's entries."""
+
+    from excella.undo import history
+
+    history.clear()
+    yield
+    history.clear()
+
+
 # ---------------------------------------------------------------------------
 # Live Excel fixtures
 # ---------------------------------------------------------------------------

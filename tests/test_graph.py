@@ -107,6 +107,7 @@ def test_import_does_not_build_model_or_graph():
 def test_default_tool_registry():
     assert [t.name for t in TOOLS] == [
         "search_columns",
+        "read_cells",
         "plan_column_aggregation",
         "write_cell",
         "execute_calculation",

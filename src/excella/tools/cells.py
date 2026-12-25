@@ -8,6 +8,9 @@ from langgraph.types import interrupt
 from langgraph.errors import GraphInterrupt
 from langgraph.func import task
 
+from excella.excel.cell_snapshot import ignored_write_reason, single_cell_writes
+from excella.excel.undo_actions import record_cell_write, record_column_fill
+
 logger = logging.getLogger(__name__)
 
 MAX_WRITE_CELLS = 10_000
@@ -63,6 +66,7 @@ def inspect_cell(
         "address": cell.address.replace("$", ""),
         "existing_value": cell.value,
         "existing_formula": cell.formula,
+        "ignored_reason": ignored_write_reason(cell),
     }
 
 @task
@@ -265,6 +269,7 @@ def fill_column_range(
         }
 
     write_attempted = False
+    change = None
 
     try:
         # 1. Find and checkpoint the destination.
@@ -347,6 +352,7 @@ def fill_column_range(
             (1, end_column),
         )
 
+        change = record_column_fill(workbook_id, sheet, target.address, sources)
         write_attempted = True
 
         # Apostrophe prefix preserves literal header text.
@@ -414,6 +420,8 @@ def fill_column_range(
         except Exception as exc:
             formatting_warning = str(exc)
 
+        change.succeeded()
+
         return {
             "status": "success",
             "workbook_id": workbook_id,
@@ -437,6 +445,10 @@ def fill_column_range(
             "workbook_may_be_modified": write_attempted,
         }
 
+    finally:
+        if change is not None:
+            change.finish()
+
 @tool
 def write_cell(
     workbook_id: str,
@@ -457,6 +469,8 @@ def write_cell(
     """
     if value is None:
         return {"status": "error", "reason": "empty_input"}
+
+    change = None
 
     try:
         # The tool body runs again when the user answers. Nothing live is
@@ -505,11 +519,16 @@ def write_cell(
                 "data_type": get_data_type(existing_value),
             }
 
-        # Request approval if the original cell was occupied.
-        if existing_value is not None or (
-            isinstance(existing_formula, str)
-            and existing_formula.startswith("=")
-            ):
+        if original["ignored_reason"]:
+            return {
+                "status": "error",
+                "reason": "write_would_be_ignored",
+                "message": original["ignored_reason"],
+            }
+
+        # Request approval if the original cell was occupied. An error
+        # constant reads as an empty value, but its formula text shows it.
+        if existing_value is not None or existing_formula not in (None, ""):
             logger.debug("About to interrupt")
             decision = interrupt({
                 "type": "overwrite_approval",
@@ -554,11 +573,37 @@ def write_cell(
                 "message": CHANGED_MESSAGE,
                 }
 
+        # Merged cells or an array may have appeared while approval was pending.
+        ignored = ignored_write_reason(cell)
+
+        if ignored:
+            return {
+                "status": "cancelled",
+                "reason": "write_would_be_ignored",
+                "message": f"{ignored} Nothing was changed.",
+            }
+
+        change = record_cell_write(workbook_id, sheet, address)
+
         # Write the requested content.
-        if isinstance(value, str) and value.startswith("="):
-            cell.formula = value
-        else:
-            cell.value = value
+        with single_cell_writes(sheet) as contained:
+            # Without protection, one write could fill or grow a table.
+            if not contained and sheet.api.ListObjects.Count:
+                return {
+                    "status": "error",
+                    "reason": "table_protection_unavailable",
+                    "message": (
+                        "Excel's table autofill could not be switched off, so "
+                        "nothing was written."
+                    ),
+                }
+
+            if isinstance(value, str) and value.startswith("="):
+                cell.formula = value
+            else:
+                cell.value = value
+
+        change.succeeded()
 
         # Read back the actual Excel content.
         actual_value = cell.value
@@ -588,3 +633,7 @@ def write_cell(
             "reason": "excel_operation_failed",
             "error": str(exc),
         }
+
+    finally:
+        if change is not None:
+            change.finish()

@@ -45,6 +45,7 @@ from excella.tools.aggregations import plan_column_aggregation
 from excella.tools.calculations import execute_calculation
 from excella.tools.cells import write_cell
 from excella.tools.columns import search_columns
+from excella.tools.reading import read_cells
 from excella.tools.lookups import (
     execute_lookup,
     plan_lookup,
@@ -80,6 +81,7 @@ SKIPPED_RESULT = {
 
 TOOLS: list[BaseTool] = [
     search_columns,
+    read_cells,
     plan_column_aggregation,
     write_cell,
     execute_calculation,

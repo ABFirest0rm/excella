@@ -207,6 +207,9 @@ def _content(title: str, value: object, formula: object = None) -> None:
 
     if is_formula:
         kind, shown = "formula", clean(formula)
+    elif value is None and formula:
+        # An error constant such as #N/A reads as an empty value.
+        kind, shown = "value: error", clean(formula)
     elif value is None:
         kind, shown = "empty", "(empty)"
     elif isinstance(value, bool):
@@ -363,6 +366,7 @@ def print_approval_request(request: dict) -> None:
 
 _TOOL_MESSAGES = {
     "search_columns": "Looking through the workbook…",
+    "read_cells": "Reading cells…",
     "plan_column_aggregation": "Checking the columns…",
     "execute_calculation": "Calculating…",
     "plan_lookup": "Checking the lookup…",
