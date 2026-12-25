@@ -35,7 +35,7 @@ Excella works live in your open workbooks, from a terminal next to Excel.
 A [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) agent lets Gemini choose typed tools. Python validates the calls, applies approval and revalidation checks, and works with live Excel through [xlwings](https://www.xlwings.org/).
 
 ```mermaid
-flowchart LR
+flowchart TB
     U([You]) <--> A[Agent<br/>Gemini]
     A <--> T[Tools]
     T <-->|reads, empty-cell writes| X[(Excel)]
@@ -48,7 +48,7 @@ flowchart LR
 - **Human approval.** Overwriting a cell (including one holding an error such as `#N/A`), adding lookup columns and creating a chart pause the graph with LangGraph's `interrupt()`. You see a preview, and only `y` approves. The model has no way to approve its own change.
 - **Revalidation.** The workbook can change while you decide, so Excella checks it again after you approve. If it finds that the cell, source layout or destination has changed, it stops and writes nothing.
 - **Undo and redo.** Excella remembers up to 20 of its own cell writes, lookup columns and charts per session. Before reversing one, it checks the live workbook and stops if it detects a later edit that would be lost. Undoing a chart on the source sheet asks you first, because some later chart edits can't be detected.
-- **Ignored writes.** Excella detects and reports writes Excel would silently ignore, such as to the hidden part of a merged cell or part of a multi-cell array formula.
+- **No false success.** Excel silently ignores some writes, such as to a cell hidden inside a merge. Excella detects these and tells you.
 
 ## Quick start
 
@@ -78,7 +78,7 @@ Type a request, or use `/undo`, `/redo` and `/exit`. Column headers go in row 1,
 - **Undo and formatting.** `/undo` can remove formatting you added afterwards: conditional formatting on added headers, some chart styling, and styling on a cell that held a very long array formula. Keep a copy of important workbooks.
 - **Data goes to Google.** The names of all open workbooks and worksheets are sent to Gemini with every request. Headers, cell values (up to 100 cells per read), formulas and results are sent as the tools use them, and stay in the conversation history for later turns. Close any workbook you want to keep private.
 - **Temporary copies.** When a chart gets its own new sheet, Excella briefly saves a copy of the workbook in your temp folder to check that sheet for changes, and again on undo or redo. A crash could leave one behind, in a folder named `excella-fp-*`.
-- **Tracing.** If you enable LangSmith tracing, that data goes to LangSmith too.
+- **LangSmith tracing is off by default.** If your environment turns it on, that data goes to LangSmith too.
 
 ## Testing and technology
 
