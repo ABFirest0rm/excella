@@ -18,11 +18,12 @@ default font lacks those glyphs, so it keeps the solid logo.
 Colour uses ANSI escape codes, enabled on Windows consoles
 when possible, and is skipped when NO_COLOR is set or output is not a
 terminal. Consoles that cannot encode the block characters get an ASCII
-version.
+version. In a terminal too narrow for both, the text goes below the logo.
 """
 
 import os
 import sys
+import textwrap
 from dataclasses import dataclass
 from typing import TextIO
 
@@ -53,7 +54,6 @@ DIM = "\033[2m"
 class BannerInfo:
     version: str
     model: str
-    thinking_level: str | None  # None means the model's own default
     workbook_count: int | None  # None means Excel could not be queried
     excel_open: bool | None = None  # visible window; only used when there are no workbooks
 
@@ -82,9 +82,11 @@ def logo_lines(*, unicode: bool = True, gaps: bool = False) -> list[str]:
 
 
 def info_lines(info: BannerInfo) -> list[str]:
-    """The text shown beside the logo (no colour codes)."""
+    """The text shown beside the logo (no colour codes).
 
-    thinking = info.thinking_level or "model default"
+    Kept short: printed lines cannot be moved, so long ones would wrap
+    under the logo when the window is made smaller later.
+    """
 
     if info.workbook_count is None:
         workbooks = "Excel status unknown"
@@ -99,10 +101,27 @@ def info_lines(info: BannerInfo) -> list[str]:
         f"Excella v{info.version}",
         "Agentic AI coworker for Microsoft Excel",
         "",
-        f"{info.model} · thinking: {thinking} · {workbooks}",
-        "Overwrites need your approval · plans are revalidated on live data",
-        "/undo · /redo · /exit    Ctrl+Z can't undo Excella's changes",
+        f"{info.model} · {workbooks}",
+        "Overwrites need your approval",
+        "/undo · /redo · /exit",
     ]
+
+
+def _fit(line: str, width: int) -> list[str]:
+    """Break a line at its separators, and inside a part only if it must."""
+
+    lines = [""]
+
+    for part in line.split(" · "):
+        joined = f"{lines[-1]} · {part}" if lines[-1] else part
+
+        if len(joined) <= width:
+            lines[-1] = joined
+        else:
+            wrapped = textwrap.wrap(part, max(width, 1))
+            lines[-1:] = [lines[-1], *wrapped] if lines[-1] else wrapped
+
+    return lines
 
 
 def render_banner(
@@ -111,12 +130,12 @@ def render_banner(
     color: bool = False,
     unicode: bool = True,
     gaps: bool = False,
+    width: int | None = None,
 ) -> str:
+    """The banner as text. ``width`` is the terminal's, or None if unknown."""
+
     logo = logo_lines(unicode=unicode, gaps=gaps)
     text = info_lines(info)
-
-    if not unicode:
-        text = [line.replace("·", "|") for line in text]
     logo_width = CELL_WIDTH * 3 + len(CELL_GAP) * 2
 
     green = "\033[38;2;{};{};{}m".format(*LOGO_GREEN) if color else ""
@@ -124,12 +143,25 @@ def render_banner(
     bold = BOLD if color else ""
     dim = DIM if color else ""
 
+    beside = 2 + logo_width + 3 + max(len(line) for line in text)
+
+    if width is not None and beside > width:
+        # Side by side would wrap under the logo, so stack them instead.
+        text = [part for line in text for part in _fit(line, width - 2)]
+        logo, text = [*logo, *[""] * (len(text) + 1)], [*[""] * (len(logo) + 1), *text]
+        logo_width, gap, title = 0, "", text.index(next(filter(None, text)))
+    else:
+        gap, title = "   ", 0
+
+    if not unicode:
+        text = [line.replace("·", "|") for line in text]
+
     lines = []
 
     for index, (cells, words) in enumerate(zip(logo, text, strict=True)):
-        styled_words = f"{bold}{words}{reset}" if index == 0 else f"{dim}{words}{reset}"
+        styled_words = f"{bold}{words}{reset}" if index == title else f"{dim}{words}{reset}"
         padded_cells = cells.ljust(logo_width)
-        lines.append(f"  {green}{padded_cells}{reset}   {styled_words}".rstrip())
+        lines.append(f"  {green}{padded_cells}{reset}{gap}{styled_words}".rstrip())
 
     return "\n" + "\n".join(lines) + "\n"
 
@@ -189,6 +221,15 @@ def supports_unicode(stream: TextIO) -> bool:
         return False
 
 
+def terminal_width(stream: TextIO) -> int | None:
+    """Columns in the terminal, or None when output is not a terminal."""
+
+    try:
+        return os.get_terminal_size(stream.fileno()).columns or None
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
 def print_banner(info: BannerInfo, stream: TextIO | None = None) -> None:
     out = stream or sys.stdout
     out.write(render_banner(
@@ -196,5 +237,6 @@ def print_banner(info: BannerInfo, stream: TextIO | None = None) -> None:
         color=supports_color(out),
         unicode=supports_unicode(out),
         gaps=is_modern_terminal(),
+        width=terminal_width(out),
     ))
     out.flush()

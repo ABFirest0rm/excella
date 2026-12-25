@@ -266,6 +266,6 @@ def test_cli_shows_first_and_last_category(capsys):
     assert "Categories: Month (A2:A14, 13 rows)" in output
     assert "First: Jan" in output
     assert "Last:  Total" in output
-    assert "not headers or totals" in output
+    assert "Check that the last row isn't a total." in output
     assert "Sales (B2:B14)" in output
     assert "Expenses (C2:C14)" in output

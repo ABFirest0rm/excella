@@ -271,8 +271,7 @@ def _chart_details(request: dict) -> None:
     _line(f"  First: {clean(request['first_category'])}", exact=True)
     _line(f"  Last:  {clean(request['last_category'])}", exact=True)
     _line(
-        "Every row in this range is charted as-is. Check that the first "
-        "and last rows are data, not headers or totals.",
+        "Check that the last row isn't a total.",
         style="warning",
     )
 

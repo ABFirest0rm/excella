@@ -90,7 +90,6 @@ def banner_info() -> BannerInfo:
     return BannerInfo(
         version=package_version,
         model=os.getenv("EXCELLA_MODEL", DEFAULT_MODEL),
-        thinking_level=os.getenv("EXCELLA_THINKING_LEVEL") or None,
         workbook_count=workbook_count,
         excel_open=excel_open,
     )

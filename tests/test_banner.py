@@ -18,7 +18,6 @@ from excella.banner import (
 INFO = BannerInfo(
     version="0.1.0",
     model="gemini-3.5-flash-lite",
-    thinking_level=None,
     workbook_count=2,
 )
 
@@ -55,15 +54,15 @@ def test_ascii_logo_fallback():
     [(None, "Excel status unknown"), (0, "0 workbooks open"), (1, "1 workbook open"), (3, "3 workbooks open")],
 )
 def test_workbook_count_wording(count, text):
-    info = BannerInfo("0.1.0", "m", None, count)
+    info = BannerInfo("0.1.0", "m", count)
     assert text in info_lines(info)[3]
 
 
 def test_info_shows_real_configuration():
-    lines = info_lines(BannerInfo("1.2.3", "gemini-x", "low", 2))
+    lines = info_lines(BannerInfo("1.2.3", "gemini-x", 2))
 
     assert lines[0] == "Excella v1.2.3"
-    assert lines[3] == "gemini-x · thinking: low · 2 workbooks open"
+    assert lines[3] == "gemini-x · 2 workbooks open"
 
 
 def test_no_unimplemented_safety_claims():
@@ -73,12 +72,12 @@ def test_no_unimplemented_safety_claims():
     assert "overwrites need your approval" in text
 
 
-def test_commands_line_lists_commands_and_fits_80_columns():
-    last = render_banner(INFO).rstrip("\n").split("\n")[-1]
+def test_banner_lists_commands_and_stays_short():
+    # Short lines leave room to shrink the window without wrapping.
+    lines = render_banner(INFO).split("\n")
 
-    assert "/undo · /redo · /exit" in last
-    assert last.endswith("Ctrl+Z can't undo Excella's changes")
-    assert len(last) <= 80
+    assert lines[-2].endswith("/undo · /redo · /exit")
+    assert max(len(line) for line in lines) <= 60
 
 
 def test_plain_banner_layout():
@@ -89,7 +88,35 @@ def test_plain_banner_layout():
     assert lines[0] == "  ███ ███ ███   Excella v0.1.0"
     assert lines[1] == "  ███           Agentic AI coworker for Microsoft Excel"
     assert lines[2] == "  ███ ▄▄▄ ▄▄▄"
-    assert lines[3].startswith("  ███ ▀▀▀ ▀▀▀   gemini-3.5-flash-lite · thinking: model default")
+    assert lines[3].startswith("  ███ ▀▀▀ ▀▀▀   gemini-3.5-flash-lite · 2 workbooks open")
+
+
+def test_wide_terminal_keeps_text_beside_the_logo():
+    widest = max(len(line) for line in render_banner(INFO).split("\n"))
+
+    assert render_banner(INFO, width=widest) == render_banner(INFO)
+    assert render_banner(INFO, width=widest - 1) != render_banner(INFO)
+
+
+@pytest.mark.parametrize("width", [30, 40, 50])
+@pytest.mark.parametrize("unicode", [True, False])
+def test_narrow_terminal_puts_text_below_the_logo(width, unicode):
+    lines = render_banner(INFO, width=width, unicode=unicode).strip("\n").split("\n")
+    logo = ["  " + line for line in logo_lines(unicode=unicode)]
+
+    assert lines[:8] == [*logo, "", "  Excella v0.1.0"]
+    assert max(len(line) for line in lines) <= width
+    words = " ".join(" ".join(lines[7:]).split())
+    for text in ("2 workbooks open", "Overwrites need your approval",
+                 "/undo", "/exit"):
+        assert text in words
+
+
+def test_narrow_banner_highlights_only_the_title():
+    banner = render_banner(INFO, color=True, width=40)
+
+    assert banner.count("\033[1m") == 1
+    assert "\033[1mExcella v0.1.0" in banner
 
 
 def test_color_banner_uses_logo_green_and_resets():
@@ -125,7 +152,7 @@ def test_print_banner_falls_back_for_non_unicode_streams(monkeypatch):
 
     output = raw.getvalue().decode("ascii")
     assert "### ### ###" in output
-    assert "gemini-3.5-flash-lite | thinking: model default" in output
+    assert "gemini-3.5-flash-lite | 2 workbooks open" in output
 
 
 @pytest.mark.parametrize("excel_open, text", [
@@ -134,7 +161,7 @@ def test_print_banner_falls_back_for_non_unicode_streams(monkeypatch):
     (None, "0 workbooks open"),
 ])
 def test_wording_without_workbooks(excel_open, text):
-    info = BannerInfo("0.1.0", "m", None, 0, excel_open)
+    info = BannerInfo("0.1.0", "m", 0, excel_open)
 
     assert info_lines(info)[3].endswith(text)
 
@@ -191,8 +218,8 @@ def test_visible_excel_window(monkeypatch, windows, expected):
 
 
 @pytest.mark.parametrize("info", [
-    BannerInfo("0.1.0", "m", None, 0, False),
-    BannerInfo("0.1.0", "m", None, None),
+    BannerInfo("0.1.0", "m", 0, False),
+    BannerInfo("0.1.0", "m", None),
 ])
 def test_banner_never_claims_excel_is_not_running(info):
     assert "not running" not in info_lines(info)[3]
