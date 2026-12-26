@@ -13,7 +13,9 @@
   <a href="https://github.com/ABFirest0rm/excella/actions/workflows/ci.yml"><img src="https://github.com/ABFirest0rm/excella/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
 </p>
 
-<!-- DEMO: replace this line with the recorded GIF or video. -->
+<p align="center">
+  <img src="assets/demo-build.gif" alt="Excella adds XLOOKUP columns to a sheet, then creates a column chart" width="100%">
+</p>
 
 ## What it can do
 
@@ -26,9 +28,12 @@
 | "Which sheets have a Product ID column?" | Searches headers across your open workbooks |
 | "What's in cell F2?" | Reads the value and the formula behind it |
 | "What's the average of the Sales column?" | Calculates it in Excel without writing to the sheet |
+| "What's the total of the Refund column in Returns.xlsx?" | Works in any open workbook you name |
 | "What's the unit price of P101?" | Runs an `XLOOKUP` and tells you the answer |
 
 Excella works live in your open workbooks, from a terminal next to Excel.
+
+**Several workbooks open?** Excella finds columns across all of them, and reads, calculates, edits or charts in the one you name. A question can also look up a value in another workbook in the same Excel instance. New lookup columns use data from their own workbook.
 
 ## How it works
 
@@ -48,9 +53,13 @@ flowchart TB
 
 - **Tool calling.** The model picks the tool and arguments. Code builds the lookup formulas and chooses where new columns and charts go. Tool calls run one at a time, so each approval belongs to exactly one overwrite.
 - **Human approval.** Overwriting a cell (including one holding an error such as `#N/A`) pauses the graph with LangGraph's `interrupt()`. You see the old and new content, and only `y` approves. The model has no way to approve its own change. New columns and charts only go into free space, so they don't ask.
-- **Revalidation.** The workbook can change while you decide, so Excella checks the cell again after you approve. If it has changed, it stops and writes nothing. Lookup appends recheck their source and destination before writing; charts recheck their source and placement before creation.
+- **Revalidation.** The workbook can change while you decide, so Excella checks the cell again after you approve. If it has changed, it stops and writes nothing, as shown below. Lookup appends recheck their source and destination before writing; charts recheck their source and placement before creation.
 - **Undo and redo.** Excella remembers up to 20 of its own cell writes, lookup columns and charts per session, subject to a 50 MiB snapshot budget. Before reversing one, it checks the live workbook and stops if it detects a later edit that would be lost. Undoing a chart on the source sheet asks you first, because some later chart edits can't be detected.
 - **Write checks.** Excella rejects known ignored writes, such as to a cell hidden inside a merge, and reads back cell contents after writing.
+
+<p align="center">
+  <img src="assets/demo-guard.gif" alt="A cell changes while Excella waits for approval, so Excella refuses to overwrite it" width="100%">
+</p>
 
 ## Quick start
 
@@ -70,6 +79,8 @@ uv run excella
 ```
 
 Type a request, or use `/undo`, `/redo` and `/exit`. Press Ctrl+C to stop a request; at an approval, that cancels the overwrite. Column headers go in row 1, with data from row 2.
+
+Excella uses `gemini-3.5-flash-lite` by default; set `EXCELLA_MODEL` in `.env` to try another Gemini model. Response time depends on the Gemini API.
 
 ## Safety and privacy
 
@@ -92,3 +103,7 @@ uv run pytest --run-excel   # adds tests against real, hidden Excel instances
 More than 400 offline tests cover the agent graph, overwrite approval, revalidation and tool logic. The CI workflow is set up to run them on Windows. Live Excel tests and an opt-in Gemini end-to-end test run locally.
 
 **Built with** Python 3.13, LangGraph, LangChain, Gemini, xlwings, Pydantic, Rich and pytest.
+
+## License
+
+[MIT](LICENSE)
