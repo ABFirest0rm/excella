@@ -6,7 +6,8 @@
 
 <p align="center">
   <strong>An agentic coworker for Excel.</strong><br>
-  Just ask in plain English, and Excella works alongside you.
+  Just ask in plain English, and Excella works alongside you.<br>
+  Built with LangGraph, Gemini and xlwings.
 </p>
 
 <p align="center">
@@ -19,6 +20,8 @@
 
 ## What it can do
 
+Excella works live in your open workbooks, from a terminal next to Excel.
+
 | Ask | Excella |
 |---|---|
 | "Add product name and unit price to the Orders sheet" | Adds live `XLOOKUP` columns beside your data |
@@ -30,8 +33,6 @@
 | "What's the average of the Sales column?" | Calculates it in Excel without writing to the sheet |
 | "What's the total of the Refund column in Returns.xlsx?" | Works in any open workbook you name |
 | "What's the unit price of P101?" | Runs an `XLOOKUP` and tells you the answer |
-
-Excella works live in your open workbooks, from a terminal next to Excel.
 
 **Several workbooks open?** Excella finds columns across all of them, and reads, calculates, edits or charts in the one you name. A question can also look up a value in another workbook in the same Excel instance. New lookup columns use data from their own workbook.
 
@@ -100,7 +101,7 @@ uv run pytest               # offline: no Excel or API key needed
 uv run pytest --run-excel   # adds tests against real, hidden Excel instances
 ```
 
-More than 400 offline tests cover the agent graph, overwrite approval, revalidation and tool logic. The CI workflow is set up to run them on Windows. Live Excel tests and an opt-in Gemini end-to-end test run locally.
+Offline tests cover the agent graph, overwrite approval, revalidation and tool logic, and CI runs them on Windows for every push to `main`. Live Excel tests and an opt-in Gemini end-to-end test run locally.
 
 **Built with** Python 3.13, LangGraph, LangChain, Gemini, xlwings, Pydantic, Rich and pytest.
 
