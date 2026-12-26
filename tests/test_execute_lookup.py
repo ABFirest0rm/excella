@@ -451,6 +451,7 @@ def test_opt03_live_lookup_cell_change(options):
 
     assert result["status"] == "success", result
     assert result["value"] == "Forty"
+    assert result["lookup_value"] == 40
 
 
 def test_opt04_cross_workbook_cell_reference(options, new_workbook):
@@ -463,6 +464,7 @@ def test_opt04_cross_workbook_cell_reference(options, new_workbook):
 
     assert result["status"] == "success", result
     assert result["value"] == "Twenty"
+    assert result["lookup_value"] == 20
     assert result["formula"].startswith(f"=XLOOKUP('[{key_book.name}]Keys'!A2,")
 
 

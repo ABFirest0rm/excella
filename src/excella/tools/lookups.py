@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import xlwings as xw
 from langchain_core.tools import tool
 
@@ -205,6 +207,7 @@ def execute_lookup(
     A successful result includes "fields": one entry per requested
     column, in the plan's order, with header, column, value and
     data_type. data_type "blank" means the matched cell is empty.
+    When lookup_cell is used, "lookup_value" is that cell's content.
 
     Args:
         plan: Ready source plan returned by plan_lookup.
@@ -319,6 +322,7 @@ def execute_lookup(
         # Resolve the lookup key.
         lookup_argument: str | int | float | bool | None = lookup_value
         lookup_is_reference = False
+        found_key: dict = {}
 
         if lookup_cell is not None:
 
@@ -357,6 +361,17 @@ def execute_lookup(
             )
 
             lookup_is_reference = True
+
+            # Report the key itself, so the model never has to guess it.
+            key = cell_sheet.cells(
+                lookup_cell.row_index,
+                lookup_cell.column_index,
+            ).value
+
+            if key is not None:
+                found_key["lookup_value"] = (
+                    key.isoformat() if isinstance(key, datetime) else key
+                )
 
         if lookup_argument is None:
             return {
@@ -403,6 +418,7 @@ def execute_lookup(
 
         return {
             **merged,
+            **found_key,
             "lookup_array": lookup_array,
             "source_workbook_id": validated_plan.workbook_id,
             "source_sheet_name": source_sheet_name,

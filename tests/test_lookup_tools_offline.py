@@ -6,6 +6,8 @@ cross-instance rules and noncontiguous grouping. Real formula evaluation is
 covered by tests/test_execute_lookup.py (marked ``excel``).
 """
 
+from datetime import datetime
+
 import pytest
 
 import excella.tools.lookups as lookups
@@ -419,16 +421,47 @@ def test_cross_instance_execution_rejected(excel):
 
 
 @pytest.mark.parametrize(
-    "cell, expected_prefix",
+    "cell, expected_prefix, expected_key",
     [
-        ({"sheet_name": "Product Catalogue", "row_index": 4, "column_index": 1}, "=XLOOKUP(A4,"),
-        ({"sheet_name": "Sales", "row_index": 2, "column_index": 2}, "=XLOOKUP('Sales'!B2,"),
+        ({"sheet_name": "Product Catalogue", "row_index": 4, "column_index": 1}, "=XLOOKUP(A4,", "P103"),
+        ({"sheet_name": "Sales", "row_index": 2, "column_index": 2}, "=XLOOKUP('Sales'!B2,", "P101"),
     ],
 )
-def test_lookup_cell_reference(excel, cell, expected_prefix):
+def test_lookup_cell_reference(excel, cell, expected_prefix, expected_key):
     result = run(make_plan(), lookup_value=None, lookup_cell={"workbook_id": SALES_ID, **cell})
 
     assert result["formula"].startswith(expected_prefix)
+    assert result["lookup_value"] == expected_key
+
+
+def test_lookup_key_is_reported_when_nothing_matches(excel):
+    """The model must see the real key, not guess it, even for #N/A."""
+    excel["evaluator"].default = {"status": "error", "reason": "excel_error", "excel_error": "#N/A"}
+
+    result = run(make_plan(), lookup_value=None, lookup_cell={
+        "workbook_id": SALES_ID, "sheet_name": "Sales", "row_index": 2, "column_index": 2,
+    })
+
+    assert result["reason"] == "excel_error"
+    assert result["lookup_value"] == "P101"
+
+
+def test_date_lookup_key_is_reported_as_text(excel):
+    excel["catalogue"].values[(4, 1)] = datetime(2026, 12, 26)
+
+    result = run(make_plan(), lookup_value=None, lookup_cell={
+        "workbook_id": SALES_ID, "sheet_name": "Product Catalogue", "row_index": 4, "column_index": 1,
+    })
+
+    assert result["lookup_value"] == "2026-12-26T00:00:00"
+
+
+def test_blank_lookup_cell_reports_no_key(excel):
+    result = run(make_plan(), lookup_value=None, lookup_cell={
+        "workbook_id": SALES_ID, "sheet_name": "Sales", "row_index": 9, "column_index": 2,
+    })
+
+    assert "lookup_value" not in result
 
 
 def test_cross_workbook_lookup_cell_is_workbook_qualified(excel):
