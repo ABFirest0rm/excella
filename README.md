@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>An agentic coworker for Excel.</strong><br>
-  Ask in plain English. Excella finds data, adds live formulas and creates editable charts in the workbooks you have open.
+  Just ask in plain English, and Excella works alongside you.
 </p>
 
 <p align="center">
