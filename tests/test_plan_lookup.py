@@ -1,8 +1,7 @@
 """Live Excel tests: plan_lookup against real worksheets.
 
-Change from the original script: noncontiguous return columns are now
-accepted (execute_lookup groups them), so that case asserts "ready"
-instead of the old "noncontiguous_return_columns" error.
+Noncontiguous return columns are accepted (execute_lookup groups them), so
+that case asserts "ready".
 """
 
 import pytest

@@ -48,11 +48,9 @@ PLAN.md
 
 # Local experiments
 notebooks/
-.ipynb_checkpoints/
 
 # Temporary archives
 excella_source.zip
 
 # Local development experiments
-smoke_test.py
 experiments/

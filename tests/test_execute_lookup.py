@@ -1,11 +1,6 @@
 """Live Excel tests: execute_lookup against real workbooks.
 
-Converted from a 49-case script that needed Excella_Lookup_Sales.xlsx and
-Excella_Lookup_HR.xlsx open and added temporary books to the user's Excel.
-Every original case is preserved (the original section and number are in
-each test name or docstring); all workbooks are now temporary and live in a
-separate hidden Excel instance. New cases cover noncontiguous and reordered
-columns, labelled fields, blanks, fallbacks and partial errors.
+All workbooks are temporary and live in a separate hidden Excel instance.
 """
 
 import pytest
@@ -71,7 +66,7 @@ def run(base_args, **changes):
 
 
 # =============================================================================
-# Initial tests (original cases 1-8)
+# Basic lookups
 # =============================================================================
 
 def test_01_same_sheet_literal_lookup(base_args):
@@ -144,7 +139,7 @@ def test_08_stale_plan(base_args, plan):
 
 
 # =============================================================================
-# Extended execution tests (original section 2, cases 1-11)
+# Extended execution tests
 # =============================================================================
 
 @pytest.fixture
@@ -189,7 +184,7 @@ def test_ext03_multi_column_lookup_containing_blank(base_args, multi_plan):
     assert result["has_errors"] is False
     assert (result["rows"], result["columns"]) == (1, 3)
     assert result["value"] == [["Webcam", None, "Accessories"]]
-    # New: labelled fields make the blank explicit.
+    # Labelled fields make the blank explicit.
     assert [(f["header"], f["value"], f["data_type"]) for f in result["fields"]] == [
         ("Product Name", "Webcam", "text"),
         ("Unit Price", None, "blank"),
@@ -256,7 +251,7 @@ def test_ext11_invalid_execution_workbook(base_args, lookup_workbooks):
 
 
 # =============================================================================
-# Live mutation tests (original cases 12-20)
+# Live mutation tests
 # =============================================================================
 
 MUTABLE_ROWS = [
@@ -387,7 +382,7 @@ def test_20_source_workbook_closed_after_planning(mutable):
 
 
 # =============================================================================
-# Lookup option tests (original section 3, cases 1-8 => overall 31-49)
+# Lookup option tests
 # =============================================================================
 
 OPTION_ROWS = [
@@ -566,7 +561,7 @@ def test_opt08_cell_like_text_remains_literal(options):
 
 
 # =============================================================================
-# New: noncontiguous, reordered, blank, fallback and partial-error lookups
+# Noncontiguous, reordered, blank, fallback and partial-error lookups
 # =============================================================================
 
 def catalogue_plan(sales_id, columns, headers):

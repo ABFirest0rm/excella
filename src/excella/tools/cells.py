@@ -496,7 +496,6 @@ def write_cell(
         # Request approval if the original cell was occupied. An error
         # constant reads as an empty value, but its formula text shows it.
         if existing_value is not None or existing_formula not in (None, ""):
-            logger.debug("About to interrupt")
             decision = interrupt({
                 "type": "overwrite_approval",
                 "workbook_id": workbook_id,
@@ -507,19 +506,12 @@ def write_cell(
                 "proposed_value": value,
                 })
 
-            logger.debug("Interrupt block passed")
             if decision is not True:
                 return {
                     "status": "cancelled",
                     "reason": "overwrite_rejected",
                     "message": DECLINED_MESSAGE,
                     }
-
-        # TODO (post-V1):
-        # If the cell changed during approval but its current
-        # content matches the requested content, consider
-        # returning "unchanged" instead of "cancelled".
-        # Preserve formula/value distinctions and user rejection.
 
         # Resolve the live cell only now that the write may go ahead.
         pid, workbook_name = workbook_id.split(":", 1)

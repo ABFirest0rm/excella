@@ -1,7 +1,6 @@
 """Tests: write_cell decision logic (offline) and basic live writes.
 
-Converted from a script that wrote to E14 of the user's open
-Excella_Test_Workbook.xlsx. Live writes now go to temporary workbooks only.
+Live writes go to temporary workbooks only.
 Approval round trips against real Excel are in test_write_interrupt.py.
 
 write_cell uses @task and interrupt(), so every call runs inside the real

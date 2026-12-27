@@ -1,6 +1,4 @@
 """Unit tests: decoding Excel's COM error encoding.
-
-Converted from a print-only script: the printed decode table is now asserted.
 """
 
 import pytest

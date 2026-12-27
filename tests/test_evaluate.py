@@ -2,7 +2,7 @@
 
 Offline tests feed known COM return values through a fake ``sheet.api``.
 The live tests (marked ``excel``) characterise what real Excel returns for
-the same formulas; they replace the original print-only exploration script.
+the same formulas.
 """
 
 from types import SimpleNamespace

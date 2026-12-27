@@ -1,6 +1,4 @@
 """Tests: plan_column_aggregation (offline validation + live planning).
-
-Converted from a print-only script that needed Excella_Test_Workbook.xlsx open.
 """
 
 import pytest

@@ -1,7 +1,4 @@
 """Tests: execute_calculation (offline validation + live Excel results).
-
-Converted from a script that needed Excella_Test_Workbook.xlsx open. All
-original validation cases are kept; COUNTA cases are added.
 """
 
 import pytest

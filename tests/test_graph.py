@@ -1,8 +1,7 @@
 """Unit tests: agent graph routing, step budget and recovery.
 
 Uses a scripted chat model and stub tools, so no Excel, API key or network
-is needed. (The interactive runner that used to live here is now
-``excella.cli``: ``uv run python -m excella.cli``.)
+is needed.
 """
 
 import importlib

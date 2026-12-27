@@ -1,7 +1,6 @@
 """Unit tests: LangGraph interrupt/resume, the mechanism behind approvals.
 
-Converted from an interactive learning script: the human's answer is now
-supplied with Command(resume=...) instead of input().
+The human's answer is supplied with Command(resume=...).
 """
 
 from typing import TypedDict

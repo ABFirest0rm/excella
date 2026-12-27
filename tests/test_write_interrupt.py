@@ -1,7 +1,6 @@
 """Live Excel tests: human approval of overwrites through the real agent graph.
 
-Converted from an interactive script (input()) that wrote to the user's open
-workbook. Each test now uses a temporary workbook and resumes the graph with
+Each test uses a temporary workbook and resumes the graph with
 Command(resume=...), covering approval, rejection and a stale approval (the
 cell changed while approval was pending).
 """

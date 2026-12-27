@@ -1,6 +1,6 @@
 """Live Excel characterisation: what raw ``Worksheet.Evaluate`` returns.
 
-Converted from an exploration script. It documents the COM behaviour that
+Documents the COM behaviour that
 evaluate_formula depends on: a lookup that returns a reference comes back as
 a Range-like object (with Rows/Columns/Value2), while a missing key comes back
 as a COM error integer.

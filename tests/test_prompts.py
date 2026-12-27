@@ -1,4 +1,4 @@
-"""Unit tests: system prompt construction (previously a print-only script)."""
+"""Unit tests: system prompt construction."""
 
 from excella.prompts import BASE_PROMPT, build_system_prompt
 from excella.schemas import ExcelEnvironment, SheetInfo, WorkbookInfo

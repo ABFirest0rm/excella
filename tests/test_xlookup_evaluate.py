@@ -1,6 +1,4 @@
 """Live Excel tests: XLOOKUP formulas built by our helpers, evaluated by Excel.
-
-Converted from a print-only script; its listed expected values are asserted.
 """
 
 import pytest

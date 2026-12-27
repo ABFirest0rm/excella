@@ -1,4 +1,4 @@
-"""Live Excel tests: environment discovery (converted from a print-only script)."""
+"""Live Excel tests: environment discovery."""
 
 import pytest
 

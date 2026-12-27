@@ -1,6 +1,5 @@
 """Live Excel tests: search_columns against real worksheets.
 
-Converted from a script that needed Excella_Test_Workbook.xlsx open.
 Discovery is restricted to the test Excel instance (isolated_environment).
 """
 

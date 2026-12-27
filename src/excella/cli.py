@@ -7,9 +7,6 @@
 Shows the agent's answers, asks for approval when a tool interrupts (e.g.
 an occupied-cell overwrite), and prints the elapsed time of each turn.
 Type "/exit" to quit.
-
-This replaces the REPL that previously lived in tests/test_graph.py, so
-pytest never runs interactive input during collection.
 """
 
 import argparse
