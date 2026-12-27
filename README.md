@@ -44,13 +44,13 @@ Excella works live in your open workbooks, from a terminal next to Excel.
 
 ```mermaid
 flowchart TB
-    U([You]) <--> A[Agent<br/>Gemini]
+    U([You]) <--> A["Agent<br/>(Gemini)"]
     A <--> T[Tools]
     T <--> D[Reads, new data<br/>and charts]
     T --> C[Overwrites]
     C --> P[You approve]
     P --> V[Recheck<br/>live workbook]
-    D <--> X[(Excel)]
+    D <--> X[(MS Excel)]
     V --> X
 ```
 
