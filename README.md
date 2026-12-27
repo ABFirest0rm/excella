@@ -105,7 +105,7 @@ uv run pytest --run-excel   # adds tests against real, hidden Excel instances
 
 Offline tests cover the agent graph, overwrite approval, revalidation and tool logic, and CI runs them on Windows for every push to `main`. Live Excel tests and an opt-in Gemini end-to-end test run locally.
 
-**Built with** Python 3.13, LangGraph, LangChain, Gemini, xlwings, Pydantic, Rich and pytest.
+**Built with** Python 3.13, LangGraph, LangChain, Gemini, xlwings, Pydantic, Rich, prompt_toolkit and pytest.
 
 ## License
 
