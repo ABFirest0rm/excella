@@ -38,7 +38,7 @@ Excella works live in your open workbooks, from a terminal next to Excel.
 
 ## How it works
 
-A [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) agent lets Gemini choose typed tools. Python validates the calls, asks before overwriting, and works with live Excel through [xlwings](https://www.xlwings.org/).
+**Gemini decides what to do. Python controls how it happens.** In a [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) agent, Gemini picks typed tools and their arguments. Python validates the calls, asks before overwriting, and works with live Excel through [xlwings](https://www.xlwings.org/).
 
 ```mermaid
 flowchart TB
