@@ -16,6 +16,8 @@
 
 <p align="center">
   <img src="assets/demo-build.gif" alt="Excella adds XLOOKUP columns to a sheet, then creates a column chart" width="100%">
+  <br>
+  <sub>Demos are trimmed and sped up to shorten API wait times.</sub>
 </p>
 
 ## What it can do
